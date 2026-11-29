@@ -361,11 +361,22 @@ class HttpsDirectGeminiApiClient(
                     }
                 )
 
-                // Execute each Android native tool and append functionResponse (+ optional live screen frame)
+                // Execute each unique Android native tool and append functionResponse (+ optional live screen frame)
                 val responseParts = JSONArray()
+                val seenRoundCalls = HashSet<String>()
                 var attachedFrameBase64: String? = null
                 for (call in roundFunctionCalls) {
-                    val output = toolExecutor.executeTool(call.name, call.args)
+                    val signature = "${call.name}:${call.args.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value}" }}"
+                    val output = if (seenRoundCalls.add(signature)) {
+                        toolExecutor.executeTool(call.name, call.args)
+                    } else {
+                        AiToolExecutionOutput(
+                            toolName = call.name,
+                            success = false,
+                            status = com.example.services.device.ToolExecutionStatus.CANCELLED,
+                            message = "Skipped duplicate tool call '${call.name}' in the same round."
+                        )
+                    }
                     executedToolMessages += output.message
                     if (!output.attachedImageBase64Jpeg.isNullOrBlank()) {
                         attachedFrameBase64 = output.attachedImageBase64Jpeg
@@ -546,9 +557,20 @@ class HttpsDirectGeminiApiClient(
                         }
                     )
                     val responseParts = JSONArray()
+                    val seenRoundCalls = HashSet<String>()
                     var attachedFrameBase64: String? = null
                     for (call in parsedTurn.functionCalls) {
-                        val output = toolExecutor.executeTool(call.name, call.args)
+                        val signature = "${call.name}:${call.args.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value}" }}"
+                        val output = if (seenRoundCalls.add(signature)) {
+                            toolExecutor.executeTool(call.name, call.args)
+                        } else {
+                            AiToolExecutionOutput(
+                                toolName = call.name,
+                                success = false,
+                                status = com.example.services.device.ToolExecutionStatus.CANCELLED,
+                                message = "Skipped duplicate tool call '${call.name}' in the same round."
+                            )
+                        }
                         executedToolMessages += output.message
                         if (!output.attachedImageBase64Jpeg.isNullOrBlank()) {
                             attachedFrameBase64 = output.attachedImageBase64Jpeg

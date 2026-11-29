@@ -20,6 +20,14 @@ data class ContactMatch(
     val normalizedDigits: String
 )
 
+sealed interface ContactResolutionOutcome {
+    data class Unique(val contact: ContactMatch) : ContactResolutionOutcome
+    data class Ambiguous(val matches: List<ContactMatch>, val message: String) : ContactResolutionOutcome
+    data class NotFound(val message: String) : ContactResolutionOutcome
+    data class PermissionRequired(val message: String) : ContactResolutionOutcome
+    data class InvalidQuery(val message: String) : ContactResolutionOutcome
+}
+
 data class GalleryPhotoMatch(
     val contentUri: String,
     val displayName: String,
@@ -29,7 +37,13 @@ data class GalleryPhotoMatch(
 )
 
 /**
- * Native Android Contacts lookup via [ContactsContract.CommonDataKinds.Phone].
+ * Privacy-scoped native Android Contacts lookup via [ContactsContract.CommonDataKinds.Phone].
+ *
+ * Safeguards:
+ * - Refuses blank queries so the full contact list is never exposed to the AI.
+ * - Returns only minimal fields (display name and phone number), capped to 5 results.
+ * - Detects duplicate/ambiguous contact names instead of silently guessing.
+ * - Never uploads contacts to any remote backend.
  */
 object ContactsLookupHelper {
 
@@ -39,9 +53,79 @@ object ContactsLookupHelper {
             Manifest.permission.READ_CONTACTS
         ) == PackageManager.PERMISSION_GRANTED
 
-    fun searchContacts(context: Context, query: String, limit: Int = 8): List<ContactMatch> {
+    /**
+     * Pure-Kotlin deterministic resolver for contact disambiguation.
+     * Prefers an exact unique match; returns [ContactResolutionOutcome.Ambiguous] when multiple
+     * distinct contacts or numbers match the user's query.
+     */
+    fun resolveFromCandidates(
+        query: String,
+        candidates: List<ContactMatch>
+    ): ContactResolutionOutcome {
+        val cleaned = query.trim()
+        if (cleaned.length < 2) {
+            return ContactResolutionOutcome.InvalidQuery(
+                "Please provide at least 2 characters of the contact name or phone number."
+            )
+        }
+        if (candidates.isEmpty()) {
+            return ContactResolutionOutcome.NotFound("No saved contact matched '$cleaned'.")
+        }
+
+        // Deduplicate by normalized digits + lowercase name
+        val deduped = candidates.distinctBy {
+            "${it.displayName.trim().lowercase(Locale.US)}|${it.normalizedDigits}"
+        }
+        if (deduped.size == 1) {
+            return ContactResolutionOutcome.Unique(deduped.first())
+        }
+
+        // Check if there is a single exact displayName match
+        val exactNameMatches = deduped.filter {
+            it.displayName.trim().equals(cleaned, ignoreCase = true)
+        }
+        if (exactNameMatches.size == 1) {
+            return ContactResolutionOutcome.Unique(exactNameMatches.first())
+        }
+
+        // Check if all matches point to the exact same normalized phone number
+        val distinctNumbers = deduped.map { it.normalizedDigits }.distinct()
+        if (distinctNumbers.size == 1) {
+            return ContactResolutionOutcome.Unique(deduped.first())
+        }
+
+        val pool = if (exactNameMatches.size > 1) exactNameMatches else deduped
+        val limited = pool.take(5)
+        val preview = limited.joinToString("; ") { "${it.displayName} (${it.phoneNumber})" }
+        return ContactResolutionOutcome.Ambiguous(
+            matches = limited,
+            message = "Multiple contacts matched '$cleaned': $preview. Please specify which contact or number you mean."
+        )
+    }
+
+    fun resolveContactSafely(context: Context, query: String): ContactResolutionOutcome {
+        val cleaned = query.trim()
+        if (cleaned.length < 2) {
+            return ContactResolutionOutcome.InvalidQuery(
+                "Please provide a specific contact name or phone number to search."
+            )
+        }
+        if (!isContactsPermissionGranted(context)) {
+            return ContactResolutionOutcome.PermissionRequired(
+                "Contacts permission is required to look up '$cleaned'. Grant Contacts Access in Tools → Permissions."
+            )
+        }
+        val matches = searchContacts(context, cleaned, limit = 6)
+        return resolveFromCandidates(cleaned, matches)
+    }
+
+    fun searchContacts(context: Context, query: String, limit: Int = 5): List<ContactMatch> {
         if (!isContactsPermissionGranted(context)) return emptyList()
         val trimmed = query.trim()
+        // Never dump the entire contact book on an empty query
+        if (trimmed.length < 2) return emptyList()
+
+        val safeLimit = limit.coerceIn(1, 5)
         val results = mutableListOf<ContactMatch>()
         val seenKeys = HashSet<String>()
 
@@ -49,16 +133,9 @@ object ContactsLookupHelper {
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
             ContactsContract.CommonDataKinds.Phone.NUMBER
         )
-        val selection = if (trimmed.isNotBlank()) {
+        val selection =
             "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ? OR ${ContactsContract.CommonDataKinds.Phone.NUMBER} LIKE ?"
-        } else {
-            null
-        }
-        val selectionArgs = if (trimmed.isNotBlank()) {
-            arrayOf("%$trimmed%", "%$trimmed%")
-        } else {
-            null
-        }
+        val selectionArgs = arrayOf("%$trimmed%", "%$trimmed%")
 
         try {
             context.applicationContext.contentResolver.query(
@@ -70,12 +147,13 @@ object ContactsLookupHelper {
             )?.use { cursor ->
                 val nameCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                 val numCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                while (cursor.moveToNext() && results.size < limit) {
+                while (cursor.moveToNext() && results.size < safeLimit) {
                     val name = if (nameCol >= 0) cursor.getString(nameCol)?.trim().orEmpty() else ""
                     val number = if (numCol >= 0) cursor.getString(numCol)?.trim().orEmpty() else ""
                     if (number.isBlank()) continue
                     val digits = number.replace(Regex("[^0-9+]"), "")
-                    val dedupKey = "${name.lowercase()}|$digits"
+                    if (digits.isBlank()) continue
+                    val dedupKey = "${name.lowercase(Locale.US)}|$digits"
                     if (seenKeys.add(dedupKey)) {
                         results.add(
                             ContactMatch(
@@ -94,9 +172,17 @@ object ContactsLookupHelper {
 }
 
 /**
- * Native Android Gallery & Photo search/share helper using [MediaStore.Images.Media].
+ * Scoped-storage Android Gallery & Photo search/share helper using [MediaStore.Images.Media]
+ * and temporary `content://` URI read grants. Never exposes raw filesystem paths or EXIF/GPS metadata.
  */
 object MediaGalleryHelper {
+
+    fun isSafeContentUri(uriString: String?): Boolean {
+        val trimmed = uriString?.trim().orEmpty()
+        if (!trimmed.startsWith("content://", ignoreCase = true)) return false
+        if (trimmed.contains("..")) return false
+        return trimmed.length in 12..512
+    }
 
     fun isPhotosPermissionGranted(context: Context): Boolean {
         val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -113,13 +199,15 @@ object MediaGalleryHelper {
     fun searchPhotos(
         context: Context,
         query: String = "",
-        limit: Int = 8
+        limit: Int = 5
     ): List<GalleryPhotoMatch> {
         if (!isPhotosPermissionGranted(context)) return emptyList()
-        val trimmed = query.trim().lowercase()
+        val trimmed = query.trim().lowercase(Locale.US)
+        val safeLimit = limit.coerceIn(1, 8)
         val results = mutableListOf<GalleryPhotoMatch>()
         val formatter = SimpleDateFormat("MMM d, yyyy HH:mm", Locale.getDefault())
 
+        // Minimal non-sensitive projection: no DATA filesystem path, no GPS LATITUDE/LONGITUDE
         val projection = arrayOf(
             MediaStore.Images.Media._ID,
             MediaStore.Images.Media.DISPLAY_NAME,
@@ -143,7 +231,7 @@ object MediaGalleryHelper {
                 val addedCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
 
                 var scanned = 0
-                while (cursor.moveToNext() && results.size < limit && scanned < 250) {
+                while (cursor.moveToNext() && results.size < safeLimit && scanned < 200) {
                     scanned++
                     val id = if (idCol >= 0) cursor.getLong(idCol) else continue
                     val displayName = if (nameCol >= 0) cursor.getString(nameCol).orEmpty() else "IMG_$id"
@@ -155,9 +243,9 @@ object MediaGalleryHelper {
 
                     val matchesFilter = trimmed.isBlank() ||
                         trimmed in setOf("latest", "recent", "last", "newest", "photo", "image", "picture") ||
-                        displayName.lowercase().contains(trimmed) ||
-                        bucket.lowercase().contains(trimmed) ||
-                        formattedDate.lowercase().contains(trimmed)
+                        displayName.lowercase(Locale.US).contains(trimmed) ||
+                        bucket.lowercase(Locale.US).contains(trimmed) ||
+                        formattedDate.lowercase(Locale.US).contains(trimmed)
 
                     if (matchesFilter) {
                         val contentUri = ContentUris.withAppendedId(
@@ -182,6 +270,7 @@ object MediaGalleryHelper {
     }
 
     fun openPhotoInGallery(context: Context, uriString: String): Boolean {
+        if (!isSafeContentUri(uriString)) return false
         return try {
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(Uri.parse(uriString), "image/*")
@@ -200,13 +289,16 @@ object MediaGalleryHelper {
         targetAppName: String = "whatsapp",
         caption: String = ""
     ): Pair<Boolean, String> {
+        if (!isSafeContentUri(uriString)) {
+            return false to "Only scoped Android content:// photo URIs may be shared."
+        }
         val appCtx = context.applicationContext
         val uri = try {
             Uri.parse(uriString)
         } catch (_: Exception) {
             return false to "Invalid photo URI."
         }
-        val targetPkg = when (targetAppName.trim().lowercase()) {
+        val targetPkg = when (targetAppName.trim().lowercase(Locale.US)) {
             "whatsapp", "wa" -> when {
                 appCtx.packageManager.getLaunchIntentForPackage("com.whatsapp") != null -> "com.whatsapp"
                 appCtx.packageManager.getLaunchIntentForPackage("com.whatsapp.w4b") != null -> "com.whatsapp.w4b"
@@ -233,9 +325,8 @@ object MediaGalleryHelper {
         return try {
             if (shareIntent.resolveActivity(appCtx.packageManager) != null) {
                 appCtx.startActivity(shareIntent)
-                true to "Shared photo to ${targetAppName.ifBlank { "the selected app" }}."
+                true to "Opened ${targetAppName.ifBlank { "target app" }} share composer with your selected photo."
             } else {
-                // Fallback to Android system chooser
                 val chooser = Intent.createChooser(
                     Intent(Intent.ACTION_SEND).apply {
                         type = "image/*"
@@ -248,7 +339,7 @@ object MediaGalleryHelper {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 appCtx.startActivity(chooser)
-                true to "Opened share sheet with your photo."
+                true to "Opened Android share sheet with your selected photo."
             }
         } catch (e: Exception) {
             false to (e.localizedMessage ?: "Unable to share photo.")

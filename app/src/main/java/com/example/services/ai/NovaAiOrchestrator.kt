@@ -70,7 +70,9 @@ class NovaAiOrchestrator(
 
         var attachedBase64 = config.attachedScreenJpegBase64
         if (attachedBase64 == null && config.enableDeviceTools && shouldAutoAttachScreenVision(prompt)) {
-            if (com.example.services.device.ScreenVisionCaptureService.isActive()) {
+            val fgPkg = com.example.services.device.NovaAccessibilityService.currentForegroundPackage()
+            val isSensitiveApp = com.example.services.device.ScreenPrivacyGuard.isSensitivePackage(fgPkg)
+            if (!isSensitiveApp && com.example.services.device.ScreenVisionCaptureService.isActive()) {
                 val frame = com.example.services.device.ScreenVisionCaptureService.captureLatestScreenFrame()
                 if (frame != null && frame.jpegBytes.isNotEmpty()) {
                     attachedBase64 = android.util.Base64.encodeToString(
@@ -116,7 +118,7 @@ class NovaAiOrchestrator(
         }
     }
 
-    private fun shouldAutoAttachScreenVision(prompt: String): Boolean {
+    internal fun shouldAutoAttachScreenVision(prompt: String): Boolean {
         val lower = prompt.lowercase()
         val keywords = listOf(
             "screen", "look at", "what's on", "whats on", "see my", "read this",

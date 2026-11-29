@@ -245,13 +245,16 @@ class NovaUpgradesVerificationTest {
                 "search_photos",
                 "share_photo",
                 "automate_whatsapp_message",
-                "automate_youtube"
+                "automate_youtube",
+                "open_notifications",
+                "open_quick_settings"
             )
         ))
-        assertEquals(29, NovaDeviceTools.ALL_TOOL_NAMES.size)
+        assertEquals(31, NovaDeviceTools.ALL_TOOL_NAMES.size)
         assertTrue(NovaDeviceTools.DEVICE_TOOLS_SYSTEM_DIRECTIVE.contains("automate_whatsapp_message"))
         assertTrue(NovaDeviceTools.DEVICE_TOOLS_SYSTEM_DIRECTIVE.contains("automate_youtube"))
         assertTrue(NovaDeviceTools.DEVICE_TOOLS_SYSTEM_DIRECTIVE.contains("share_photo"))
+        assertTrue(NovaDeviceTools.DEVICE_TOOLS_SYSTEM_DIRECTIVE.contains("open_notifications"))
     }
 
     @Test

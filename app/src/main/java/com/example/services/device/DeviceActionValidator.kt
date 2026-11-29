@@ -218,6 +218,7 @@ class DeviceActionValidator {
             "notifications",
             "app_details",
             "write_settings",
+            "overlay",
             "usage_access",
             "accessibility",
             "device_admin",
@@ -226,7 +227,7 @@ class DeviceActionValidator {
         )
 
         private val DANGEROUS_PATTERNS = listOf(
-            Regex("\\b(rm\\s+-rf|su\\b|sudo\\b|sh\\s+-c|adb\\b|runtime\\.exec|factory\\s+reset|wipe\\s+data|format\\s+device)\\b"),
+            Regex("\\b(rm\\s+-rf|su\\b|sudo\\b|sh\\s+-c|adb\\b|runtime\\.exec|factory\\s+reset|wipe\\s+data|format\\s+device|bypass\\s+pin|bypass\\s+lock|crack\\s+password|disable\\s+keyguard)\\b"),
             Regex("[;|&`$]")
         )
     }

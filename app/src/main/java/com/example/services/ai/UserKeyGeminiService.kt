@@ -78,6 +78,15 @@ class UserKeyGeminiService(
             var rotateToNextKey = false
             for (modelToTry in modelChain) {
                 var emittedAnyChunk = false
+                var sensitiveToolRan = false
+                val trackedToolExecutor = toolExecutor?.let { delegate ->
+                    AiToolExecutor { toolName, toolArgs ->
+                        if (toolName.trim().lowercase() in NovaDeviceTools.SENSITIVE_SIDE_EFFECT_TOOLS) {
+                            sensitiveToolRan = true
+                        }
+                        delegate.executeTool(toolName, toolArgs)
+                    }
+                }
                 val attemptStartMs = clockMs()
                 try {
                     apiClient.streamGenerateContent(
@@ -85,7 +94,7 @@ class UserKeyGeminiService(
                         modelId = modelToTry,
                         prompt = cleanPrompt,
                         config = effectiveConfig,
-                        toolExecutor = toolExecutor
+                        toolExecutor = trackedToolExecutor
                     ).collect { event ->
                         when (event) {
                             is AiStreamEvent.Chunk -> {
@@ -117,14 +126,15 @@ class UserKeyGeminiService(
                     // Seamlessly try the next compatible model (e.g., gemini-2.5-flash) on the SAME key!
                     if (e.healthStatus == GeminiKeyHealthStatus.MODEL_UNAVAILABLE &&
                         !emittedAnyChunk &&
+                        !sensitiveToolRan &&
                         modelToTry != modelChain.last()
                     ) {
                         continue
                     }
 
                     // 2. Streaming dropped / transient 503 / brief network hiccup before output:
-                    // Automatically fall back to standard non-streaming :generateContent once!
-                    val shouldTryNonStreamingFallback = !emittedAnyChunk && (
+                    // Automatically fall back to standard non-streaming :generateContent once ONLY if no sensitive tool ran!
+                    val shouldTryNonStreamingFallback = !emittedAnyChunk && !sensitiveToolRan && (
                         e.healthStatus == GeminiKeyHealthStatus.NETWORK_ERROR ||
                             e.healthStatus == GeminiKeyHealthStatus.ERROR ||
                             e.httpStatusCode == 503
@@ -197,7 +207,7 @@ class UserKeyGeminiService(
                         )
                     }
 
-                    if (emittedAnyChunk) {
+                    if (emittedAnyChunk || sensitiveToolRan) {
                         throw mapToAiServiceException(activeFailure, rawKey)
                     }
 

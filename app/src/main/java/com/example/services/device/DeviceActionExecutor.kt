@@ -1,10 +1,12 @@
 package com.example.services.device
 
+import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -225,16 +227,26 @@ class DeviceActionExecutor(
             // Continue launching activity with setTurnScreenOn/setShowWhenLocked
         }
 
+        val keyguard = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val isDeviceLocked = keyguard?.isKeyguardLocked == true
+
         val wakeIntent = Intent(appContext, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra(MainActivity.EXTRA_WAKE_ASSISTANT_OVERLAY, true)
         }
         return try {
             appContext.startActivity(wakeIntent)
-            DeviceExecutionResult.Executed(
-                action = DeviceActionType.WAKE_SCREEN,
-                message = "Screen woken and assistant brought to the front."
-            )
+            if (isDeviceLocked) {
+                DeviceExecutionResult.Executed(
+                    action = DeviceActionType.WAKE_SCREEN,
+                    message = "Screen woken and lock screen shown. Android requires you to unlock your device with your PIN, pattern, password, or biometrics before I can continue."
+                )
+            } else {
+                DeviceExecutionResult.Executed(
+                    action = DeviceActionType.WAKE_SCREEN,
+                    message = "Screen woken and assistant brought to the front."
+                )
+            }
         } catch (e: Exception) {
             DeviceExecutionResult.Failed(
                 message = e.localizedMessage ?: "Unable to wake and bring assistant to the front."
@@ -330,9 +342,14 @@ class DeviceActionExecutor(
                 rawValue
             )
             if (written) {
+                val verifiedPct = capabilityManager.readBrightnessPercent()
                 DeviceExecutionResult.Executed(
                     action = DeviceActionType.SET_BRIGHTNESS,
-                    message = "Screen brightness set to $percent%.",
+                    message = if (verifiedPct != null) {
+                        "Screen brightness set to $percent% (verified at $verifiedPct%)."
+                    } else {
+                        "Screen brightness set to $percent%."
+                    },
                     detail = "Manual brightness mode enabled ($rawValue/255)."
                 )
             } else {
@@ -539,13 +556,29 @@ class DeviceActionExecutor(
         var resolvedName: String? = null
         var sanitizedDigits = rawTarget.replace(Regex("[^0-9+*#]"), "")
 
-        // If target looks like a contact name (contains letters), look up via ContactsContract
         if (sanitizedDigits.length < 3 && rawTarget.any { it.isLetter() }) {
-            val matches = ContactsLookupHelper.searchContacts(appContext, rawTarget, limit = 3)
-            val best = matches.firstOrNull()
-            if (best != null) {
-                resolvedName = best.displayName
-                sanitizedDigits = best.normalizedDigits
+            when (val resolution = ContactsLookupHelper.resolveContactSafely(appContext, rawTarget)) {
+                is ContactResolutionOutcome.Unique -> {
+                    resolvedName = resolution.contact.displayName
+                    sanitizedDigits = resolution.contact.normalizedDigits
+                }
+                is ContactResolutionOutcome.Ambiguous -> {
+                    return DeviceExecutionResult.Failed(message = resolution.message)
+                }
+                is ContactResolutionOutcome.PermissionRequired -> {
+                    return DeviceExecutionResult.PermissionRequired(
+                        permissionId = PermissionManager.KEY_CONTACTS,
+                        title = "Contacts Permission Required",
+                        rationale = resolution.message,
+                        settingsTarget = "app_details"
+                    )
+                }
+                is ContactResolutionOutcome.NotFound -> {
+                    return DeviceExecutionResult.Failed(message = resolution.message)
+                }
+                is ContactResolutionOutcome.InvalidQuery -> {
+                    return DeviceExecutionResult.Failed(message = resolution.message)
+                }
             }
         }
 
@@ -557,18 +590,24 @@ class DeviceActionExecutor(
         val intent = Intent(if (canDirectCall) Intent.ACTION_CALL else Intent.ACTION_DIAL, uri)
         val displayLabel = resolvedName?.let { "$it ($sanitizedDigits)" } ?: sanitizedDigits
         val successMsg = if (canDirectCall) {
-            if (enableSpeaker) "Calling $displayLabel on speakerphone now." else "Calling $displayLabel now."
+            "Initiated phone call to $displayLabel."
         } else {
-            "Opened the Phone Dialer ready to call $displayLabel."
+            "Opened the Phone Dialer with $displayLabel (direct call permission not granted; tap Call to dial)."
         }
         val result = launchActivitySafely(
             intent = intent,
             successMessage = successMsg,
-            failureMessage = "Could not start phone call to $displayLabel.",
+            failureMessage = "Could not open phone dialer for $displayLabel.",
             action = DeviceActionType.MAKE_CALL
         )
         if (result is DeviceExecutionResult.Executed && enableSpeaker) {
-            enableSpeakerphoneSafely()
+            val verified = enableSpeakerphoneAndVerify()
+            val speakerNote = if (verified) {
+                "Speakerphone verified active."
+            } else {
+                "Could not verify speakerphone state automatically; toggle Speaker on the call screen if needed."
+            }
+            return result.copy(detail = speakerNote)
         }
         if (result is DeviceExecutionResult.Failed && canDirectCall) {
             return launchActivitySafely(
@@ -581,16 +620,65 @@ class DeviceActionExecutor(
         return result
     }
 
+    /**
+     * Enables speakerphone using supported Android AudioManager APIs (`setCommunicationDevice`
+     * on API 31+ with fallback to `isSpeakerphoneOn`), verifies the active audio route, and
+     * resets audio mode to [AudioManager.MODE_NORMAL] once the call ends.
+     */
     @Suppress("DEPRECATION")
-    fun enableSpeakerphoneSafely() {
-        Handler(Looper.getMainLooper()).postDelayed({
-            try {
-                val audio = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@postDelayed
+    fun enableSpeakerphoneAndVerify(): Boolean {
+        val audio = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return try {
+            val verified = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val speakerDevice = audio.availableCommunicationDevices
+                    .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                if (speakerDevice != null) {
+                    val requested = audio.setCommunicationDevice(speakerDevice)
+                    requested && audio.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                } else {
+                    false
+                }
+            } else {
                 audio.mode = AudioManager.MODE_IN_COMMUNICATION
                 audio.isSpeakerphoneOn = true
-            } catch (_: Exception) {
+                audio.isSpeakerphoneOn
             }
-        }, 1200L)
+            if (verified) {
+                scheduleAudioModeResetWhenCallEnds(audio)
+            }
+            verified
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun scheduleAudioModeResetWhenCallEnds(audio: AudioManager) {
+        val handler = Handler(Looper.getMainLooper())
+        val checkRunnable = object : Runnable {
+            var checksRemaining = 24 // Up to ~2 minutes polling while call settles
+            override fun run() {
+                try {
+                    val inCall = audio.mode == AudioManager.MODE_IN_CALL ||
+                        audio.mode == AudioManager.MODE_RINGTONE
+                    if (!inCall && checksRemaining < 22) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            audio.clearCommunicationDevice()
+                        } else {
+                            audio.isSpeakerphoneOn = false
+                        }
+                        audio.mode = AudioManager.MODE_NORMAL
+                        return
+                    }
+                    if (checksRemaining > 0) {
+                        checksRemaining--
+                        handler.postDelayed(this, 5_000L)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        handler.postDelayed(checkRunnable, 5_000L)
     }
 
     private fun openMessaging(): DeviceExecutionResult {

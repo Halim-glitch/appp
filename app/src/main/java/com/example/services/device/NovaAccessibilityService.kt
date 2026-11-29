@@ -35,11 +35,17 @@ data class ScreenUiTreeSnapshot(
     val visibleTexts: List<String>,
     val clickableItems: List<String>,
     val editableFields: List<String>,
+    val scrollableContainers: List<String> = emptyList(),
+    val isSensitiveScreen: Boolean = false,
+    val sensitiveReason: String? = null,
     val elements: List<ScreenUiElementSummary>
 ) {
     fun toCompactPromptText(): String {
         val sb = StringBuilder()
         sb.appendLine("Active Foreground App Package: ${foregroundPackage.ifBlank { "unknown" }}")
+        if (isSensitiveScreen) {
+            sb.appendLine("PRIVACY NOTICE: ${sensitiveReason ?: "Sensitive screen detected; private fields are redacted."}")
+        }
         if (visibleTexts.isNotEmpty()) {
             sb.appendLine("Visible Screen Text:")
             visibleTexts.take(45).forEach { line ->
@@ -58,6 +64,9 @@ data class ScreenUiTreeSnapshot(
                 sb.appendLine("- [INPUT] $field")
             }
         }
+        if (scrollableContainers.isNotEmpty()) {
+            sb.appendLine("Scrollable Containers: ${scrollableContainers.take(6).joinToString(", ")}")
+        }
         return sb.toString().trim()
     }
 }
@@ -65,22 +74,30 @@ data class ScreenUiTreeSnapshot(
 data class AccessibilityActionResult(
     val success: Boolean,
     val message: String,
-    val matchedLabel: String? = null
+    val matchedLabel: String? = null,
+    val status: String = if (success) ToolExecutionStatus.EXECUTED else ToolExecutionStatus.FAILED,
+    val candidates: List<String> = emptyList(),
+    val sensitiveCategory: String? = null
 )
 
 /**
- * Full-capability Android AccessibilityService powering hands-free screen understanding
- * and autonomous UI automation (clicking buttons, typing text, scrolling feeds/reels,
- * navigating back/home, taking screenshots, and biometric-safe screen locking).
+ * Permission-based Android AccessibilityService powering sanitized screen inspection
+ * and verified UI automation (exact-first click matching, foreground-app scoping,
+ * ambiguous-target rejection, sensitive-button protection, text entry, directional scrolling,
+ * Back/Home/Notifications/Quick Settings, screenshot, and lock screen).
  *
- * Security guardrail: password fields (`node.isPassword`) are always masked and never read.
+ * Privacy guardrails:
+ * - Password fields (`node.isPassword`) are always masked.
+ * - OTP codes, payment card numbers, and CVV values are redacted via [ScreenPrivacyGuard].
+ * - Sensitive financial/auth packages are flagged so full screen data is protected.
+ * - Screen text and private messages are never written to Logcat.
  */
 class NovaAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
-        Log.i(TAG, "NovaAccessibilityService connected with UI automation & gesture support.")
+        Log.i(TAG, "NovaAccessibilityService connected.")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -109,12 +126,14 @@ class NovaAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    private fun getAllRootNodes(): List<AccessibilityNodeInfo> {
+    private fun getForegroundRootNodes(): List<AccessibilityNodeInfo> {
         val roots = mutableListOf<AccessibilityNodeInfo>()
         try {
             rootInActiveWindow?.let { roots.add(it) }
         } catch (_: Exception) {
         }
+        if (roots.isNotEmpty()) return roots
+
         try {
             windows?.forEach { win ->
                 val winRoot = win.root
@@ -143,13 +162,9 @@ class NovaAccessibilityService : AccessibilityService() {
         val cy = h * 0.5f
 
         val (startX, startY, endX, endY) = when (direction.lowercase()) {
-            // Scroll down = swipe finger UP so content moves down (next reel / lower items)
             "down", "next" -> Quad(cx, h * 0.76f, cx, h * 0.24f)
-            // Scroll up = swipe finger DOWN so content moves up (previous reel / top)
             "up", "previous" -> Quad(cx, h * 0.26f, cx, h * 0.78f)
-            // Scroll right = swipe finger LEFT
             "right" -> Quad(w * 0.82f, cy, w * 0.18f, cy)
-            // Scroll left = swipe finger RIGHT
             "left" -> Quad(w * 0.18f, cy, w * 0.82f, cy)
             else -> Quad(cx, h * 0.76f, cx, h * 0.24f)
         }
@@ -182,16 +197,15 @@ class NovaAccessibilityService : AccessibilityService() {
                 },
                 null
             )
-        } catch (e: Exception) {
-            Log.w(TAG, "dispatchGesture failed", e)
+        } catch (_: Exception) {
             false
         }
         if (!accepted) return false
         return try {
-            latch.await(900L, TimeUnit.MILLISECONDS)
-            completed.get() || accepted
+            val finishedInTime = latch.await(1_000L, TimeUnit.MILLISECONDS)
+            finishedInTime && completed.get()
         } catch (_: InterruptedException) {
-            accepted
+            false
         }
     }
 
@@ -216,6 +230,23 @@ class NovaAccessibilityService : AccessibilityService() {
                 null
             }
             return activePkg?.takeIf { it.isNotBlank() } ?: lastForegroundPackage
+        }
+
+        fun isForegroundPackageOneOf(vararg packages: String): Boolean {
+            val fg = currentForegroundPackage().lowercase()
+            if (fg.isBlank()) return false
+            return packages.any { pkg ->
+                val clean = pkg.trim().lowercase()
+                clean.isNotBlank() && (fg == clean || fg.contains(clean))
+            }
+        }
+
+        fun hasVisibleTextMatching(vararg keywords: String): Boolean {
+            val snapshot = captureUiTreeSummary(maxNodes = 120) ?: return false
+            val combined = (snapshot.visibleTexts + snapshot.clickableItems)
+                .joinToString(" ")
+                .lowercase()
+            return keywords.any { kw -> kw.isNotBlank() && combined.contains(kw.lowercase()) }
         }
 
         fun isEnabledInSystem(context: Context): Boolean {
@@ -245,17 +276,33 @@ class NovaAccessibilityService : AccessibilityService() {
             }
         }
 
-        fun captureUiTreeSummary(maxNodes: Int = 140): ScreenUiTreeSnapshot? {
+        fun captureUiTreeSummary(maxNodes: Int = 150): ScreenUiTreeSnapshot? {
             val service = instanceRef.get() ?: return null
-            val roots = service.getAllRootNodes()
+            val roots = service.getForegroundRootNodes()
             if (roots.isEmpty()) return null
+
+            val pkg = currentForegroundPackage()
+            if (ScreenPrivacyGuard.isSensitivePackage(pkg)) {
+                return ScreenUiTreeSnapshot(
+                    foregroundPackage = pkg,
+                    totalNodesScanned = 0,
+                    visibleTexts = emptyList(),
+                    clickableItems = emptyList(),
+                    editableFields = emptyList(),
+                    scrollableContainers = emptyList(),
+                    isSensitiveScreen = true,
+                    sensitiveReason = "Sensitive financial, payment, or authentication app ('$pkg') is active. Screen content is withheld for privacy.",
+                    elements = emptyList()
+                )
+            }
 
             val visibleTexts = LinkedHashSet<String>()
             val clickableItems = LinkedHashSet<String>()
             val editableFields = LinkedHashSet<String>()
+            val scrollableContainers = LinkedHashSet<String>()
             val elements = mutableListOf<ScreenUiElementSummary>()
             var scanned = 0
-            val pkg = currentForegroundPackage()
+            var sensitiveContextDetected = false
 
             val queue = ArrayDeque<AccessibilityNodeInfo>()
             roots.forEach { queue.add(it) }
@@ -266,13 +313,29 @@ class NovaAccessibilityService : AccessibilityService() {
                 if (!node.isVisibleToUser) continue
 
                 val isSensitivePassword = node.isPassword
-                val rawText = if (isSensitivePassword) "[PASSWORD_HIDDEN]" else node.text?.toString()?.trim().orEmpty()
-                val rawDesc = if (isSensitivePassword) "" else node.contentDescription?.toString()?.trim().orEmpty()
+                val rawText = if (isSensitivePassword) {
+                    "[PASSWORD_HIDDEN]"
+                } else {
+                    ScreenPrivacyGuard.redactSensitiveText(node.text?.toString()?.trim().orEmpty())
+                }
+                val rawDesc = if (isSensitivePassword) {
+                    ""
+                } else {
+                    ScreenPrivacyGuard.redactSensitiveText(node.contentDescription?.toString()?.trim().orEmpty())
+                }
                 val hintText = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isSensitivePassword) {
-                    node.hintText?.toString()?.trim().orEmpty()
+                    ScreenPrivacyGuard.redactSensitiveText(node.hintText?.toString()?.trim().orEmpty())
                 } else {
                     ""
                 }
+
+                if (isSensitivePassword ||
+                    ScreenPrivacyGuard.containsSensitiveFinancialOrAuthContext(rawText) ||
+                    ScreenPrivacyGuard.containsSensitiveFinancialOrAuthContext(hintText)
+                ) {
+                    sensitiveContextDetected = true
+                }
+
                 val viewId = node.viewIdResourceName?.substringAfterLast('/').orEmpty()
                 val className = node.className?.toString()?.substringAfterLast('.').orEmpty()
                 val bestLabel = listOf(rawText, rawDesc, hintText).firstOrNull { it.isNotBlank() }.orEmpty()
@@ -283,17 +346,25 @@ class NovaAccessibilityService : AccessibilityService() {
                     visibleTexts.add(rawDesc.take(180))
                 }
 
-                if (node.isClickable && bestLabel.isNotBlank()) {
+                if (node.isClickable && bestLabel.isNotBlank() && !isSensitivePassword) {
                     clickableItems.add(bestLabel.take(90))
                 }
 
                 val isEdit = node.isEditable || className.contains("EditText", ignoreCase = true)
                 if (isEdit) {
-                    val label = bestLabel.ifBlank { viewId.ifBlank { "Text Input" } }
+                    val label = if (isSensitivePassword) {
+                        "[PASSWORD_FIELD]"
+                    } else {
+                        bestLabel.ifBlank { viewId.ifBlank { "Text Input" } }
+                    }
                     editableFields.add(label.take(90))
                 }
 
-                if (bestLabel.isNotBlank() || isEdit || node.isClickable) {
+                if (node.isScrollable) {
+                    scrollableContainers.add(viewId.ifBlank { className.ifBlank { "ScrollableView" } })
+                }
+
+                if (bestLabel.isNotBlank() || isEdit || node.isClickable || node.isScrollable) {
                     val rect = Rect()
                     node.getBoundsInScreen(rect)
                     elements.add(
@@ -323,28 +394,56 @@ class NovaAccessibilityService : AccessibilityService() {
                 visibleTexts = visibleTexts.toList(),
                 clickableItems = clickableItems.toList(),
                 editableFields = editableFields.toList(),
+                scrollableContainers = scrollableContainers.toList(),
+                isSensitiveScreen = sensitiveContextDetected,
+                sensitiveReason = if (sensitiveContextDetected) {
+                    "Sensitive authentication or payment input fields were detected and masked."
+                } else {
+                    null
+                },
                 elements = elements
             )
         }
 
-        fun clickByTextOrDescription(query: String, occurrenceIndex: Int = 0): AccessibilityActionResult {
+        fun clickByTextOrDescription(
+            query: String,
+            occurrenceIndex: Int? = null,
+            allowSensitiveConfirmed: Boolean = false
+        ): AccessibilityActionResult {
             val service = instanceRef.get()
                 ?: return AccessibilityActionResult(
                     success = false,
-                    message = "Accessibility Service is not enabled. Enable it in Tools → Permissions to click UI elements automatically."
+                    message = "Accessibility Service is not enabled. Enable it in Tools → Permissions to click UI elements.",
+                    status = ToolExecutionStatus.PERMISSION_REQUIRED
                 )
             val cleaned = query.trim()
             if (cleaned.isBlank()) {
-                return AccessibilityActionResult(false, "Target label for click cannot be blank.")
+                return AccessibilityActionResult(
+                    success = false,
+                    message = "Target label for click cannot be blank.",
+                    status = ToolExecutionStatus.INVALID_ARGUMENT
+                )
             }
 
-            val roots = service.getAllRootNodes()
+            val fgPackage = currentForegroundPackage()
+            if (ScreenPrivacyGuard.isSensitivePackage(fgPackage)) {
+                return AccessibilityActionResult(
+                    success = false,
+                    message = "Automated clicking is blocked inside sensitive financial or authentication app '$fgPackage'.",
+                    status = ToolExecutionStatus.UNSUPPORTED
+                )
+            }
+
+            val roots = service.getForegroundRootNodes()
             if (roots.isEmpty()) {
-                return AccessibilityActionResult(false, "No active window is currently accessible on screen.")
+                return AccessibilityActionResult(
+                    success = false,
+                    message = "No active window is currently accessible on screen.",
+                    status = ToolExecutionStatus.UNAVAILABLE
+                )
             }
 
-            val exactMatches = mutableListOf<Pair<AccessibilityNodeInfo, String>>()
-            val partialMatches = mutableListOf<Pair<AccessibilityNodeInfo, String>>()
+            val allCandidates = mutableListOf<ClickableUiCandidate<AccessibilityNodeInfo>>()
             val queue = ArrayDeque<AccessibilityNodeInfo>()
             roots.forEach { queue.add(it) }
             var visited = 0
@@ -352,7 +451,7 @@ class NovaAccessibilityService : AccessibilityService() {
             while (queue.isNotEmpty() && visited < 400) {
                 val node = queue.removeFirst()
                 visited++
-                if (!node.isVisibleToUser || node.isPassword) continue
+                if (!node.isVisibleToUser) continue
 
                 val text = node.text?.toString()?.trim().orEmpty()
                 val desc = node.contentDescription?.toString()?.trim().orEmpty()
@@ -360,24 +459,19 @@ class NovaAccessibilityService : AccessibilityService() {
                 val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     node.hintText?.toString()?.trim().orEmpty()
                 } else ""
+                val nodePkg = node.packageName?.toString()?.trim().orEmpty()
 
-                val exact = text.equals(cleaned, ignoreCase = true) ||
-                    desc.equals(cleaned, ignoreCase = true) ||
-                    viewId.equals(cleaned, ignoreCase = true) ||
-                    hint.equals(cleaned, ignoreCase = true)
-
-                val partial = !exact && (
-                    text.contains(cleaned, ignoreCase = true) ||
-                        desc.contains(cleaned, ignoreCase = true) ||
-                        viewId.contains(cleaned, ignoreCase = true) ||
-                        hint.contains(cleaned, ignoreCase = true)
+                if (text.isNotBlank() || desc.isNotBlank() || viewId.isNotBlank() || hint.isNotBlank()) {
+                    allCandidates += ClickableUiCandidate(
+                        payload = node,
+                        text = text,
+                        contentDescription = desc,
+                        viewId = viewId,
+                        hint = hint,
+                        packageName = nodePkg,
+                        isClickable = node.isClickable,
+                        isPassword = node.isPassword
                     )
-
-                val matchedLabel = listOf(text, desc, hint, viewId).firstOrNull { it.isNotBlank() } ?: cleaned
-                if (exact) {
-                    exactMatches.add(node to matchedLabel)
-                } else if (partial) {
-                    partialMatches.add(node to matchedLabel)
                 }
 
                 for (i in 0 until node.childCount) {
@@ -385,53 +479,86 @@ class NovaAccessibilityService : AccessibilityService() {
                 }
             }
 
-            val candidates = if (exactMatches.isNotEmpty()) exactMatches else partialMatches
-            if (candidates.isEmpty()) {
-                return AccessibilityActionResult(
-                    success = false,
-                    message = "Could not find any visible element matching '$cleaned' on the current screen."
+            return when (
+                val selection = AccessibilityMatchSelector.selectTarget(
+                    query = cleaned,
+                    candidates = allCandidates,
+                    foregroundPackage = fgPackage,
+                    explicitOccurrenceIndex = occurrenceIndex,
+                    allowSensitiveConfirmed = allowSensitiveConfirmed
                 )
-            }
+            ) {
+                is ClickSelectionOutcome.NotFound -> AccessibilityActionResult(
+                    success = false,
+                    message = selection.message,
+                    status = ToolExecutionStatus.NOT_FOUND
+                )
 
-            val pickedIndex = occurrenceIndex.coerceIn(0, candidates.lastIndex)
-            val (targetNode, label) = candidates[pickedIndex]
+                is ClickSelectionOutcome.Ambiguous -> AccessibilityActionResult(
+                    success = false,
+                    message = selection.message,
+                    status = ToolExecutionStatus.AMBIGUOUS_TARGET,
+                    candidates = selection.candidates.take(6).map { it.displayLabel }
+                )
 
-            // Walk up to nearest clickable ancestor and try ACTION_CLICK
-            var clickable: AccessibilityNodeInfo? = targetNode
-            var depth = 0
-            while (clickable != null && !clickable.isClickable && depth < 6) {
-                clickable = clickable.parent
-                depth++
-            }
-            if (clickable != null && clickable.isClickable) {
-                if (clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    return AccessibilityActionResult(
-                        success = true,
-                        message = "Tapped '$label'.",
-                        matchedLabel = label
+                is ClickSelectionOutcome.ConfirmationRequired -> AccessibilityActionResult(
+                    success = false,
+                    message = selection.message,
+                    matchedLabel = selection.targetLabel,
+                    status = ToolExecutionStatus.CONFIRMATION_REQUIRED,
+                    sensitiveCategory = selection.category
+                )
+
+                is ClickSelectionOutcome.HardBlocked -> AccessibilityActionResult(
+                    success = false,
+                    message = selection.message,
+                    matchedLabel = selection.targetLabel,
+                    status = ToolExecutionStatus.UNSUPPORTED
+                )
+
+                is ClickSelectionOutcome.Selected -> {
+                    val targetNode = selection.candidate.payload
+                    val label = selection.candidate.displayLabel.ifBlank { cleaned }
+
+                    var clickable: AccessibilityNodeInfo? = targetNode
+                    var depth = 0
+                    while (clickable != null && !clickable.isClickable && depth < 6) {
+                        clickable = clickable.parent
+                        depth++
+                    }
+                    if (clickable != null && clickable.isClickable) {
+                        if (clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                            return AccessibilityActionResult(
+                                success = true,
+                                message = "Tapped '$label' (${selection.matchType} match).",
+                                matchedLabel = label,
+                                status = ToolExecutionStatus.EXECUTED
+                            )
+                        }
+                    }
+
+                    val rect = Rect()
+                    targetNode.getBoundsInScreen(rect)
+                    if (!rect.isEmpty) {
+                        val tapped = service.performTapAt(rect.exactCenterX(), rect.exactCenterY())
+                        if (tapped) {
+                            return AccessibilityActionResult(
+                                success = true,
+                                message = "Tapped '$label' via screen gesture.",
+                                matchedLabel = label,
+                                status = ToolExecutionStatus.EXECUTED
+                            )
+                        }
+                    }
+
+                    AccessibilityActionResult(
+                        success = false,
+                        message = "Found '$label' on screen, but the target app rejected the click action.",
+                        matchedLabel = label,
+                        status = ToolExecutionStatus.FAILED
                     )
                 }
             }
-
-            // Fallback: gesture tap right at the center of the node bounds
-            val rect = Rect()
-            targetNode.getBoundsInScreen(rect)
-            if (!rect.isEmpty) {
-                val tapped = service.performTapAt(rect.exactCenterX(), rect.exactCenterY())
-                if (tapped) {
-                    return AccessibilityActionResult(
-                        success = true,
-                        message = "Tapped '$label' via screen gesture.",
-                        matchedLabel = label
-                    )
-                }
-            }
-
-            return AccessibilityActionResult(
-                success = false,
-                message = "Found '$label' on screen, but the target app blocked the click action.",
-                matchedLabel = label
-            )
         }
 
         fun inputText(
@@ -442,11 +569,24 @@ class NovaAccessibilityService : AccessibilityService() {
             val service = instanceRef.get()
                 ?: return AccessibilityActionResult(
                     success = false,
-                    message = "Accessibility Service is not enabled. Enable it in Tools → Permissions to type text automatically."
+                    message = "Accessibility Service is not enabled. Enable it in Tools → Permissions to type text.",
+                    status = ToolExecutionStatus.PERMISSION_REQUIRED
                 )
-            val roots = service.getAllRootNodes()
+            val fgPkg = currentForegroundPackage()
+            if (ScreenPrivacyGuard.isSensitivePackage(fgPkg)) {
+                return AccessibilityActionResult(
+                    success = false,
+                    message = "Automated text entry is blocked inside sensitive app '$fgPkg'.",
+                    status = ToolExecutionStatus.UNSUPPORTED
+                )
+            }
+            val roots = service.getForegroundRootNodes()
             if (roots.isEmpty()) {
-                return AccessibilityActionResult(false, "No active window is currently accessible.")
+                return AccessibilityActionResult(
+                    success = false,
+                    message = "No active window is currently accessible.",
+                    status = ToolExecutionStatus.UNAVAILABLE
+                )
             }
 
             val editableNodes = mutableListOf<AccessibilityNodeInfo>()
@@ -469,7 +609,8 @@ class NovaAccessibilityService : AccessibilityService() {
             if (editableNodes.isEmpty()) {
                 return AccessibilityActionResult(
                     success = false,
-                    message = "No editable text input box is currently visible on screen."
+                    message = "No editable text input box is currently visible on screen.",
+                    status = ToolExecutionStatus.NOT_FOUND
                 )
             }
 
@@ -499,20 +640,21 @@ class NovaAccessibilityService : AccessibilityService() {
             if (!typed) {
                 return AccessibilityActionResult(
                     success = false,
-                    message = "Located the input field, but Android could not inject text into it."
+                    message = "Located the input field, but Android could not inject text into it.",
+                    status = ToolExecutionStatus.FAILED
                 )
             }
 
             if (autoClickSubmit) {
-                // Try IME enter action first (API 30+), then common Send/Search buttons
+                // Only trigger IME search/enter action (never auto-tap sensitive Send/Post buttons here)
                 var submitted = false
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     submitted = targetNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
                 }
                 if (!submitted) {
-                    val submitCandidates = listOf("Send", "Search", "Go", "Done", "Post")
-                    for (candidate in submitCandidates) {
-                        if (clickByTextOrDescription(candidate).success) {
+                    val safeSubmitCandidates = listOf("Search", "Go", "Done")
+                    for (candidate in safeSubmitCandidates) {
+                        if (clickByTextOrDescription(candidate, allowSensitiveConfirmed = false).success) {
                             submitted = true
                             break
                         }
@@ -521,16 +663,18 @@ class NovaAccessibilityService : AccessibilityService() {
                 return AccessibilityActionResult(
                     success = true,
                     message = if (submitted) {
-                        "Typed '$text' and submitted."
+                        "Entered text and triggered Search/Enter."
                     } else {
-                        "Typed '$text' into the field."
-                    }
+                        "Entered text into the input field."
+                    },
+                    status = ToolExecutionStatus.EXECUTED
                 )
             }
 
             return AccessibilityActionResult(
                 success = true,
-                message = "Typed '$text' into the input field."
+                message = "Entered text into the input field.",
+                status = ToolExecutionStatus.EXECUTED
             )
         }
 
@@ -538,14 +682,30 @@ class NovaAccessibilityService : AccessibilityService() {
             val service = instanceRef.get()
                 ?: return AccessibilityActionResult(
                     success = false,
-                    message = "Accessibility Service is not enabled. Enable it in Tools → Permissions to scroll screens."
+                    message = "Accessibility Service is not enabled. Enable it in Tools → Permissions to scroll screens.",
+                    status = ToolExecutionStatus.PERMISSION_REQUIRED
                 )
             val normalized = direction.trim().lowercase().ifBlank { "down" }
+            if (normalized !in setOf("down", "up", "left", "right", "next", "previous")) {
+                return AccessibilityActionResult(
+                    success = false,
+                    message = "Unsupported scroll direction '$direction'. Use down, up, left, right, next, or previous.",
+                    status = ToolExecutionStatus.INVALID_ARGUMENT
+                )
+            }
             val swiped = service.performSwipe(normalized)
             return if (swiped) {
-                AccessibilityActionResult(true, "Scrolled $normalized.")
+                AccessibilityActionResult(
+                    success = true,
+                    message = "Scrolled $normalized.",
+                    status = ToolExecutionStatus.EXECUTED
+                )
             } else {
-                AccessibilityActionResult(false, "Could not perform $normalized scroll gesture.")
+                AccessibilityActionResult(
+                    success = false,
+                    message = "Could not complete $normalized scroll gesture.",
+                    status = ToolExecutionStatus.FAILED
+                )
             }
         }
 
@@ -581,8 +741,7 @@ class NovaAccessibilityService : AccessibilityService() {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
             return try {
                 service.performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
-            } catch (e: Exception) {
-                Log.w(TAG, "GLOBAL_ACTION_TAKE_SCREENSHOT failed", e)
+            } catch (_: Exception) {
                 false
             }
         }
@@ -592,8 +751,7 @@ class NovaAccessibilityService : AccessibilityService() {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
             return try {
                 service.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
-            } catch (e: Exception) {
-                Log.w(TAG, "GLOBAL_ACTION_LOCK_SCREEN failed", e)
+            } catch (_: Exception) {
                 false
             }
         }

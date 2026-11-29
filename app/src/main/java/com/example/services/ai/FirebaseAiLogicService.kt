@@ -108,6 +108,7 @@ class FirebaseAiLogicService(
                 val model = getOrCreateModel(resolvedModel, systemPrompt, toolsEnabled)
                 val accumulated = StringBuilder()
                 val executedToolMessages = mutableListOf<String>()
+                var sensitiveToolExecutedThisTurn = false
 
                 try {
                     withTimeout(timeoutMs) {
@@ -147,11 +148,25 @@ class FirebaseAiLogicService(
                                 break
                             }
 
-                            // Execute every requested Android native device / automation tool
+                            // Deduplicate identical function calls emitted in the same round
+                            val seenSignatures = HashSet<String>()
                             val responseParts = mutableListOf<FunctionResponsePart>()
                             for (call in roundFunctionCalls) {
                                 val plainArgs = NovaDeviceTools.convertFirebaseArgs(call.args)
-                                val toolOutput = toolExecutor.executeTool(call.name, plainArgs)
+                                val signature = "${call.name}:${plainArgs.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value}" }}"
+                                val toolOutput = if (seenSignatures.add(signature)) {
+                                    if (call.name in NovaDeviceTools.SENSITIVE_SIDE_EFFECT_TOOLS) {
+                                        sensitiveToolExecutedThisTurn = true
+                                    }
+                                    toolExecutor.executeTool(call.name, plainArgs)
+                                } else {
+                                    AiToolExecutionOutput(
+                                        toolName = call.name,
+                                        success = false,
+                                        status = com.example.services.device.ToolExecutionStatus.CANCELLED,
+                                        message = "Skipped duplicate tool call '${call.name}' in the same round."
+                                    )
+                                }
                                 executedToolMessages += toolOutput.message
                                 responseParts += FunctionResponsePart(
                                     name = call.name,
@@ -194,8 +209,8 @@ class FirebaseAiLogicService(
                     lastException = e
                 }
 
-                // Automatic fallback to standard non-streaming generateContent if streaming failed before producing text
-                if (accumulated.isEmpty()) {
+                // Never re-run full prompt from scratch if a sensitive side-effecting tool already executed
+                if (accumulated.isEmpty() && !sensitiveToolExecutedThisTurn) {
                     val fallbackToolMessages = mutableListOf<String>()
                     try {
                         val fallbackText = withTimeout(timeoutMs) {

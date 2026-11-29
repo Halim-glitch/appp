@@ -56,8 +56,8 @@ fun interface AiToolExecutor {
 }
 
 /**
- * Single source of truth for all 29 Android Device Control, Live Screen Vision, and
- * Multi-Step Autonomous UI Automation Function Calling tool declarations.
+ * Single source of truth for all 31 Android Device Control, Screen Vision, and
+ * Permission-Based Multi-Step UI Automation Function Calling tool declarations.
  */
 object NovaDeviceTools {
 
@@ -80,13 +80,15 @@ object NovaDeviceTools {
     const val TOOL_MAKE_PHONE_CALL = "make_phone_call"
     const val TOOL_SEND_WHATSAPP_MESSAGE = "send_whatsapp_message"
 
-    // Live Screen Vision, Accessibility Automation, Contacts, Gallery & Multi-App Flows (12)
+    // Screen Vision, Accessibility Automation, System Shades, Contacts, Gallery & Multi-App Flows (14)
     const val TOOL_CAPTURE_SCREEN = "capture_screen"
     const val TOOL_CLICK_TEXT = "click_text"
     const val TOOL_INPUT_TEXT = "input_text"
     const val TOOL_SCROLL_SCREEN = "scroll_screen"
     const val TOOL_GO_BACK = "go_back"
     const val TOOL_GO_HOME = "go_home"
+    const val TOOL_OPEN_NOTIFICATIONS = "open_notifications"
+    const val TOOL_OPEN_QUICK_SETTINGS = "open_quick_settings"
     const val TOOL_TAKE_SCREENSHOT = "take_screenshot"
     const val TOOL_SEARCH_CONTACT = "search_contact"
     const val TOOL_SEARCH_PHOTOS = "search_photos"
@@ -94,27 +96,39 @@ object NovaDeviceTools {
     const val TOOL_AUTOMATE_WHATSAPP = "automate_whatsapp_message"
     const val TOOL_AUTOMATE_YOUTUBE = "automate_youtube"
 
+    /**
+     * Tools with external or destructive side effects that must NEVER be blindly re-executed
+     * automatically during network-timeout fallback or retry loops.
+     */
+    val SENSITIVE_SIDE_EFFECT_TOOLS: Set<String> = setOf(
+        TOOL_AUTOMATE_WHATSAPP,
+        TOOL_SEND_WHATSAPP_MESSAGE,
+        TOOL_MAKE_PHONE_CALL,
+        TOOL_SHARE_PHOTO,
+        TOOL_CLICK_TEXT,
+        TOOL_INPUT_TEXT,
+        TOOL_LOCK_SCREEN
+    )
+
     const val DEVICE_TOOLS_SYSTEM_DIRECTIVE =
-        "You have full autonomous Android phone control, live screen vision, and UI automation tools connected right now (29 tools): " +
-            "capture_screen (sees foreground app, visible text/messages, clickable buttons, input fields, and live visual screenshot), " +
-            "click_text, input_text, scroll_screen (up/down/left/right/next/previous), go_back, go_home, take_screenshot, " +
-            "search_contact, make_phone_call (supports contact_name, phone_number, and speakerphone), " +
-            "automate_whatsapp_message, send_whatsapp_message, automate_youtube (search, play video, and tap Subscribe), " +
-            "search_photos, share_photo (share gallery photos to WhatsApp/Instagram/Telegram), " +
-            "open_app, open_camera, open_settings, lock_screen, wake_screen, toggle_flashlight, set_brightness, get_brightness, " +
-            "adjust_volume (media & ring), toggle_wifi, toggle_bluetooth, toggle_airplane_mode, get_battery_status, get_storage_info, and get_device_info. " +
-            "MULTI-STEP AUTONOMOUS EXECUTION RULES: " +
-            "1. Whenever the user asks (in English, Hindi, or Hinglish) to look at the screen, read a message, reply to a chat, control hardware, call a contact, " +
-            "send a WhatsApp message, search/play/subscribe on YouTube, scroll Instagram reels, find/share a photo, or perform any multi-step task across apps, " +
-            "IMMEDIATELY chain the appropriate tool calls step by step instead of claiming you lack access! " +
-            "2. For 'Look at my screen' / 'Read this message' / 'Reply to this chat': call capture_screen first to inspect visible content; if replying, call input_text(text=..., submit=true) or click_text('Send'). " +
-            "3. For 'Call <Name> on speaker': call make_phone_call(contact_name=..., speakerphone=true) (or search_contact first if ambiguous). " +
-            "4. For 'Send WhatsApp message to <Name> saying <Text>': call automate_whatsapp_message(recipient=..., message=..., auto_send=true). " +
-            "5. For 'Open YouTube, search <Query>, play and subscribe': call automate_youtube(query=..., auto_play=true, subscribe=true), then optionally capture_screen and click_text('Subscribe') if needed. " +
-            "6. For 'Find my latest photo and share it on WhatsApp': call search_photos(query='latest') then share_photo(photo_uri=..., target_app='whatsapp'). " +
-            "7. For 'Open Instagram and scroll reels': call open_app('Instagram'), then capture_screen / click_text('Reels') / scroll_screen('down'). " +
-            "8. If a tool returns permission_required, calmly tell the user which permission to enable in Tools → Permissions (one tap). " +
-            "9. After completing the steps, confirm the real outcome naturally, warmly, and concisely in the user's language. Never fabricate device metrics or actions that failed."
+        "You are a permission-based, multi-step Android AI agent with 31 verified native device, Screen Vision, and Accessibility tools: " +
+            "capture_screen, click_text, input_text, scroll_screen, go_back, go_home, open_notifications, open_quick_settings, take_screenshot, " +
+            "search_contact, make_phone_call, automate_whatsapp_message, send_whatsapp_message, automate_youtube, " +
+            "search_photos, share_photo, open_app, open_camera, open_settings, lock_screen, wake_screen, toggle_flashlight, " +
+            "set_brightness, get_brightness, adjust_volume, toggle_wifi, toggle_bluetooth, toggle_airplane_mode, " +
+            "get_battery_status, get_storage_info, and get_device_info. " +
+            "AGENT PLANNING, SAFETY & VERIFICATION RULES (ENGLISH, HINDI, HINGLISH): " +
+            "1. Plan multi-step tasks carefully, execute one step at a time, inspect the screen via capture_screen after navigation when needed, and verify each important outcome before reporting completion. " +
+            "2. NEVER claim an action succeeded unless the tool returned status='executed' with verified confirmation. If a tool returns permission_required, unsupported, unavailable, ambiguous_target, not_found, or failed, stop and report honestly. " +
+            "3. EXPLICIT CONFIRMATION REQUIRED FOR SENSITIVE ACTIONS: " +
+            "- WhatsApp (automate_whatsapp_message / send_whatsapp_message): NEVER pass confirmed=true or auto_send=true until the user explicitly confirms the resolved recipient name, phone number, and exact message text. Never invent message text the user did not provide. " +
+            "- Phone calls (make_phone_call): NEVER pass confirmed=true until the user explicitly confirms the contact name and phone number. If multiple contacts match, ask the user to choose one. " +
+            "- Photo sharing (share_photo): NEVER pass confirmed=true until the user explicitly confirms which photo and destination app to share to. " +
+            "- YouTube Subscribe (automate_youtube): NEVER pass subscribe_confirmed=true until the user explicitly confirms subscribing to that channel. " +
+            "- Sensitive UI buttons (click_text on payment, purchase, delete, send, subscribe, sign out, account security): NEVER pass confirmed_sensitive=true without explicit user approval. System permission dialogs can NEVER be auto-clicked. " +
+            "4. LOCK SCREEN LIMITATIONS: Android does not allow bypassing PIN, pattern, password, or biometric lock. If the user asks to unlock the phone, call wake_screen to show the lock screen and politely ask them to unlock normally before continuing. " +
+            "5. PRIVACY: Never request or read passwords, OTPs, card numbers, CVVs, or banking screens; if capture_screen reports a protected/FLAG_SECURE or sensitive financial screen, inform the user honestly. " +
+            "6. Reply warmly, concisely, and naturally in the user's language (English, Hindi, or Hinglish)."
 
     val ALL_TOOL_NAMES: Set<String> = setOf(
         TOOL_LOCK_SCREEN,
@@ -140,6 +154,8 @@ object NovaDeviceTools {
         TOOL_SCROLL_SCREEN,
         TOOL_GO_BACK,
         TOOL_GO_HOME,
+        TOOL_OPEN_NOTIFICATIONS,
+        TOOL_OPEN_QUICK_SETTINGS,
         TOOL_TAKE_SCREENSHOT,
         TOOL_SEARCH_CONTACT,
         TOOL_SEARCH_PHOTOS,
@@ -168,37 +184,38 @@ object NovaDeviceTools {
     private val SCROLL_DIRECTIONS = listOf("down", "up", "left", "right", "next", "previous")
 
     /**
-     * Firebase AI Logic SDK tool declarations (all 29 tools).
+     * Firebase AI Logic SDK tool declarations (all 31 tools).
      */
     fun firebaseAiTools(): List<Tool> {
         val declarations = listOf(
             FunctionDeclaration(
                 name = TOOL_CAPTURE_SCREEN,
-                description = "Inspect what is currently visible on the user's Android screen: returns foreground app package, visible text/messages, clickable buttons, editable fields, and attaches a live visual screenshot when Screen Vision is active.",
+                description = "Inspect the current Android screen on demand: returns sanitized foreground app context, visible text, clickable buttons, input fields, scrollable containers, and attaches a live visual screenshot when authorized (respects FLAG_SECURE and privacy redaction).",
                 parameters = emptyMap()
             ),
             FunctionDeclaration(
                 name = TOOL_CLICK_TEXT,
-                description = "Tap/click a visible button, icon, tab, video, contact, or text item on the current Android screen via Accessibility.",
+                description = "Tap a visible UI element in the current foreground app via Accessibility. Prefers exact unique matches, rejects ambiguous targets, and requires explicit user confirmation for sensitive actions (pay, buy, delete, send, subscribe, sign out).",
                 parameters = mapOf(
-                    "target" to Schema.string(description = "Visible text, content description, or button label to tap (e.g., 'Send', 'Subscribe', 'Search', 'Reels', 'Like')."),
-                    "occurrence_index" to Schema.integer(description = "Optional 0-based index when multiple matches appear on screen.")
+                    "target" to Schema.string(description = "Exact visible text, content description, or button label to tap."),
+                    "occurrence_index" to Schema.integer(description = "Optional 0-based index only when disambiguating multiple matches after user or screen inspection."),
+                    "confirmed_sensitive" to Schema.boolean(description = "Must remain false unless the user explicitly confirmed tapping a sensitive button (payment, delete, send, subscribe, account security).")
                 ),
-                optionalParameters = listOf("occurrence_index")
+                optionalParameters = listOf("occurrence_index", "confirmed_sensitive")
             ),
             FunctionDeclaration(
                 name = TOOL_INPUT_TEXT,
-                description = "Type text into the focused or specified input box on screen, and optionally press Send/Search.",
+                description = "Type text into a visible editable field on screen (never password fields), and optionally press Search/Enter.",
                 parameters = mapOf(
-                    "text" to Schema.string(description = "Text to enter into the input box."),
-                    "field_hint" to Schema.string(description = "Optional hint/label of the input box (e.g., 'Message', 'Search')."),
-                    "submit" to Schema.boolean(description = "True to automatically press Send/Search/Enter after typing.")
+                    "text" to Schema.string(description = "Exact text to enter into the input field."),
+                    "field_hint" to Schema.string(description = "Optional hint or label of the target input box (e.g., 'Search', 'Message')."),
+                    "submit" to Schema.boolean(description = "Defaults to false. True only to trigger Search/IME Enter after typing.")
                 ),
                 optionalParameters = listOf("field_hint", "submit")
             ),
             FunctionDeclaration(
                 name = TOOL_SCROLL_SCREEN,
-                description = "Scroll or swipe the current Android screen (e.g., 'down' for next Instagram Reel or lower feed items, 'up' for previous).",
+                description = "Scroll or swipe the current Android screen vertically or horizontally.",
                 parameters = mapOf(
                     "direction" to Schema.enumeration(
                         values = SCROLL_DIRECTIONS,
@@ -208,74 +225,87 @@ object NovaDeviceTools {
             ),
             FunctionDeclaration(
                 name = TOOL_GO_BACK,
-                description = "Press the Android Back navigation button globally.",
+                description = "Press the Android Back navigation button globally via Accessibility.",
                 parameters = emptyMap()
             ),
             FunctionDeclaration(
                 name = TOOL_GO_HOME,
-                description = "Navigate to the Android Home screen globally.",
+                description = "Navigate to the Android Home screen globally via Accessibility.",
+                parameters = emptyMap()
+            ),
+            FunctionDeclaration(
+                name = TOOL_OPEN_NOTIFICATIONS,
+                description = "Open the Android notification shade via Accessibility.",
+                parameters = emptyMap()
+            ),
+            FunctionDeclaration(
+                name = TOOL_OPEN_QUICK_SETTINGS,
+                description = "Open Android Quick Settings via Accessibility.",
                 parameters = emptyMap()
             ),
             FunctionDeclaration(
                 name = TOOL_TAKE_SCREENSHOT,
-                description = "Take a native Android system screenshot of the current screen.",
+                description = "Take a native Android system screenshot (Android 9+ with Accessibility enabled).",
                 parameters = emptyMap()
             ),
             FunctionDeclaration(
                 name = TOOL_SEARCH_CONTACT,
-                description = "Search the user's saved Android Contacts by name or phone number.",
+                description = "Search saved Android Contacts by specific name or phone digits (returns up to 5 matching names and phone numbers; never dumps the full contact book).",
                 parameters = mapOf(
-                    "query" to Schema.string(description = "Contact name or partial phone digits to search for (e.g., 'Mom', 'Rahul').")
+                    "query" to Schema.string(description = "Contact name or partial phone digits (minimum 2 characters).")
                 )
             ),
             FunctionDeclaration(
                 name = TOOL_SEARCH_PHOTOS,
-                description = "Search photos in the user's Android Gallery / MediaStore by folder, filename, date, or 'latest'.",
+                description = "Search recent photos in Android Gallery via scoped MediaStore by folder, filename, date, or 'latest'. Returns content:// URIs only.",
                 parameters = mapOf(
-                    "query" to Schema.string(description = "Search keyword such as 'latest', 'Camera', 'Screenshots', 'WhatsApp', or filename."),
-                    "limit" to Schema.integer(description = "Maximum number of photo matches to return (1 to 10).")
+                    "query" to Schema.string(description = "Keyword such as 'latest', 'Camera', 'Screenshots', or filename."),
+                    "limit" to Schema.integer(description = "Maximum number of photo matches to return (1 to 8).")
                 ),
                 optionalParameters = listOf("query", "limit")
             ),
             FunctionDeclaration(
                 name = TOOL_SHARE_PHOTO,
-                description = "Share a Gallery photo (by content URI or query like 'latest') directly to WhatsApp, Instagram, Telegram, or another app.",
+                description = "Share a Gallery photo (scoped content:// URI) to WhatsApp, Instagram, Telegram, or another app. Requires explicit user confirmation before opening the share target.",
                 parameters = mapOf(
-                    "photo_uri" to Schema.string(description = "Exact content:// URI from search_photos (optional if query is provided)."),
-                    "query" to Schema.string(description = "Keyword such as 'latest' or folder name if photo_uri is omitted."),
+                    "photo_uri" to Schema.string(description = "Scoped content:// URI from search_photos (optional if query is provided)."),
+                    "query" to Schema.string(description = "Keyword such as 'latest' if photo_uri is omitted."),
                     "target_app" to Schema.string(description = "Destination app such as 'whatsapp', 'instagram', 'telegram', or 'gmail'."),
-                    "caption" to Schema.string(description = "Optional caption or message to include with the shared photo.")
+                    "caption" to Schema.string(description = "Optional caption provided by the user."),
+                    "confirmed" to Schema.boolean(description = "Defaults to false. Set true ONLY after the user explicitly confirmed sharing this photo.")
                 ),
-                optionalParameters = listOf("photo_uri", "query", "target_app", "caption")
+                optionalParameters = listOf("photo_uri", "query", "target_app", "caption", "confirmed")
             ),
             FunctionDeclaration(
                 name = TOOL_AUTOMATE_WHATSAPP,
-                description = "Autonomously resolve a contact name or phone number, open their WhatsApp chat, enter the message, and tap Send automatically via Accessibility.",
+                description = "Prepare and (only after explicit user confirmation) send a WhatsApp message. Resolves contact safely, detects ambiguous contacts, previews recipient + message, and defaults auto_send and confirmed to false.",
                 parameters = mapOf(
-                    "recipient" to Schema.string(description = "Contact name (e.g., 'Rahul', 'Mom') or phone number."),
-                    "message" to Schema.string(description = "Message text to type and send."),
-                    "auto_send" to Schema.boolean(description = "True (default) to automatically click Send once the chat opens.")
+                    "recipient" to Schema.string(description = "Contact name or phone number."),
+                    "message" to Schema.string(description = "Exact message text provided by the user."),
+                    "auto_send" to Schema.boolean(description = "Defaults to false. Set true ONLY when confirmed=true and user asked to send."),
+                    "confirmed" to Schema.boolean(description = "Defaults to false. Set true ONLY after the user explicitly confirmed recipient, phone number, and message preview.")
                 ),
-                optionalParameters = listOf("auto_send")
+                optionalParameters = listOf("auto_send", "confirmed")
             ),
             FunctionDeclaration(
                 name = TOOL_AUTOMATE_YOUTUBE,
-                description = "Open YouTube, search for a channel or video query, optionally play the top video, and optionally tap the Subscribe button automatically.",
+                description = "Open YouTube, search for a video or channel, optionally open and verify video playback, and (ONLY with explicit subscribe_confirmed=true) subscribe to a channel.",
                 parameters = mapOf(
                     "query" to Schema.string(description = "Video title, topic, or channel name to search on YouTube."),
-                    "auto_play" to Schema.boolean(description = "True to automatically open/play the top matching video or channel."),
-                    "subscribe" to Schema.boolean(description = "True to automatically find and tap the Subscribe button.")
+                    "auto_play" to Schema.boolean(description = "Defaults to true. Opens the matching video result and verifies playback UI."),
+                    "subscribe" to Schema.boolean(description = "Defaults to false. True if the user requested subscribing to a channel."),
+                    "subscribe_confirmed" to Schema.boolean(description = "Defaults to false. Set true ONLY after the user explicitly confirmed subscribing to that channel.")
                 ),
-                optionalParameters = listOf("auto_play", "subscribe")
+                optionalParameters = listOf("auto_play", "subscribe", "subscribe_confirmed")
             ),
             FunctionDeclaration(
                 name = TOOL_LOCK_SCREEN,
-                description = "Immediately lock the Android device screen using Accessibility Global Action or Device Administrator.",
+                description = "Lock the Android device screen using supported Accessibility Global Action or Device Administrator.",
                 parameters = emptyMap()
             ),
             FunctionDeclaration(
                 name = TOOL_WAKE_SCREEN,
-                description = "Wake up the Android screen and bring the personal assistant overlay to the front.",
+                description = "Wake the Android screen and show the lock screen or assistant. Cannot bypass PIN, pattern, password, or biometric authentication.",
                 parameters = emptyMap()
             ),
             FunctionDeclaration(
@@ -288,9 +318,9 @@ object NovaDeviceTools {
             ),
             FunctionDeclaration(
                 name = TOOL_SET_BRIGHTNESS,
-                description = "Set the Android phone screen brightness to a specific percentage from 0 to 100.",
+                description = "Set the Android phone screen brightness to a specific percentage from 0 to 100 (requires Modify System Settings) and verify the updated value.",
                 parameters = mapOf(
-                    "percent" to Schema.integer(description = "Target screen brightness percentage from 0 (dimmest) to 100 (brightest).")
+                    "percent" to Schema.integer(description = "Target screen brightness percentage from 0 to 100.")
                 )
             ),
             FunctionDeclaration(
@@ -310,7 +340,7 @@ object NovaDeviceTools {
             ),
             FunctionDeclaration(
                 name = TOOL_TOGGLE_WIFI,
-                description = "Toggle Wi-Fi on or off by opening the official Android Wi-Fi / Internet connectivity panel.",
+                description = "Open the official Android Wi-Fi / Internet connectivity panel (Android restricts apps from toggling Wi-Fi directly).",
                 parameters = mapOf(
                     "enable" to Schema.boolean(description = "True to turn Wi-Fi on, false to turn Wi-Fi off, or omit to toggle.")
                 ),
@@ -318,7 +348,7 @@ object NovaDeviceTools {
             ),
             FunctionDeclaration(
                 name = TOOL_TOGGLE_BLUETOOTH,
-                description = "Toggle Bluetooth on or off by opening the official Android Bluetooth settings screen.",
+                description = "Open the official Android Bluetooth settings screen so the user can toggle Bluetooth safely.",
                 parameters = mapOf(
                     "enable" to Schema.boolean(description = "True to turn Bluetooth on, false to turn Bluetooth off, or omit to toggle.")
                 ),
@@ -326,7 +356,7 @@ object NovaDeviceTools {
             ),
             FunctionDeclaration(
                 name = TOOL_TOGGLE_AIRPLANE_MODE,
-                description = "Toggle Airplane / Flight Mode by opening Android Airplane Mode settings.",
+                description = "Open Android Airplane Mode settings (Android prohibits third-party apps from toggling Airplane Mode directly).",
                 parameters = mapOf(
                     "enable" to Schema.boolean(description = "True to enable Airplane Mode, false to disable, or omit to toggle.")
                 ),
@@ -334,22 +364,22 @@ object NovaDeviceTools {
             ),
             FunctionDeclaration(
                 name = TOOL_GET_BATTERY_STATUS,
-                description = "Check real-time Android battery percentage, charging status, and charging power source.",
+                description = "Read real-time Android battery percentage, charging status, and power source.",
                 parameters = emptyMap()
             ),
             FunctionDeclaration(
                 name = TOOL_GET_STORAGE_INFO,
-                description = "Check real-time available and total internal Storage (GB) AND available/total RAM (GB).",
+                description = "Read real-time available and total internal Storage (GB) and RAM (GB).",
                 parameters = emptyMap()
             ),
             FunctionDeclaration(
                 name = TOOL_GET_DEVICE_INFO,
-                description = "Read the Android device model, OS version, RAM, and exact current local time and date.",
+                description = "Read Android device model, OS version, RAM, and local date/time.",
                 parameters = emptyMap()
             ),
             FunctionDeclaration(
                 name = TOOL_OPEN_APP,
-                description = "Launch any installed Android application by name (YouTube, WhatsApp, Instagram, Telegram, Gallery, Photos, Chrome, Maps, Spotify, Gmail, Camera, Settings, etc.).",
+                description = "Launch an installed Android application by name and verify the launch when Accessibility is enabled.",
                 parameters = mapOf(
                     "app_name" to Schema.string(description = "Human-readable name of the Android app to open.")
                 )
@@ -368,45 +398,48 @@ object NovaDeviceTools {
             ),
             FunctionDeclaration(
                 name = TOOL_MAKE_PHONE_CALL,
-                description = "Call a saved contact by name or dial a phone number directly, with optional speakerphone.",
+                description = "Resolve a contact or phone number and place a call (ACTION_CALL when CALL_PHONE is granted, otherwise ACTION_DIAL) ONLY after explicit user confirmation. Detects ambiguous contacts and verifies speakerphone state.",
                 parameters = mapOf(
-                    "contact_name" to Schema.string(description = "Saved contact name to look up and call (e.g., 'Mom', 'Dad')."),
+                    "contact_name" to Schema.string(description = "Saved contact name to look up."),
                     "phone_number" to Schema.string(description = "Phone number digits to dial if calling by number."),
-                    "speakerphone" to Schema.boolean(description = "True to automatically enable speakerphone during the call.")
+                    "speakerphone" to Schema.boolean(description = "Defaults to false. True to request verified speakerphone routing."),
+                    "confirmed" to Schema.boolean(description = "Defaults to false. Set true ONLY after the user explicitly confirmed the contact name and number.")
                 ),
-                optionalParameters = listOf("contact_name", "phone_number", "speakerphone")
+                optionalParameters = listOf("contact_name", "phone_number", "speakerphone", "confirmed")
             ),
             FunctionDeclaration(
                 name = TOOL_SEND_WHATSAPP_MESSAGE,
-                description = "Send or draft a WhatsApp message to a phone number or contact.",
+                description = "Draft or prepare a WhatsApp message to a phone number or contact. Requires explicit confirmation (confirmed=true) before opening WhatsApp.",
                 parameters = mapOf(
                     "recipient" to Schema.string(description = "Recipient phone number or contact name."),
-                    "message" to Schema.string(description = "Message text to pre-fill in WhatsApp.")
+                    "message" to Schema.string(description = "Exact message text provided by the user."),
+                    "confirmed" to Schema.boolean(description = "Defaults to false. Set true ONLY after the user explicitly confirmed recipient and message preview.")
                 ),
-                optionalParameters = listOf("recipient", "message")
+                optionalParameters = listOf("recipient", "message", "confirmed")
             )
         )
         return listOf(Tool.functionDeclarations(declarations))
     }
 
     /**
-     * Direct REST API v1beta `tools` JSON array for user-supplied API keys (all 29 tools).
+     * Direct REST API v1beta `tools` JSON array for user-supplied API keys (all 31 tools).
      */
     fun restToolsJsonArray(): JSONArray {
         val declarations = JSONArray().apply {
             put(
                 buildRestDeclaration(
                     name = TOOL_CAPTURE_SCREEN,
-                    description = "Inspect what is currently visible on the user's Android screen: foreground app, visible text/messages, clickable buttons, input fields, and live visual screenshot."
+                    description = "Inspect the current Android screen on demand: returns sanitized foreground app context, visible text, clickable buttons, input fields, scrollable containers, and attaches a live visual screenshot when authorized."
                 )
             )
             put(
                 buildRestDeclaration(
                     name = TOOL_CLICK_TEXT,
-                    description = "Tap/click a visible button, icon, tab, video, contact, or text item on the current Android screen via Accessibility.",
+                    description = "Tap a visible UI element in the current foreground app via Accessibility. Prefers exact unique matches, rejects ambiguous targets, and requires explicit confirmation for sensitive buttons.",
                     properties = mapOf(
-                        "target" to jsonParam("STRING", "Visible text, content description, or button label to tap."),
-                        "occurrence_index" to jsonParam("INTEGER", "Optional 0-based index when multiple matches appear.")
+                        "target" to jsonParam("STRING", "Exact visible text, content description, or button label to tap."),
+                        "occurrence_index" to jsonParam("INTEGER", "Optional 0-based index only when disambiguating multiple matches."),
+                        "confirmed_sensitive" to jsonParam("BOOLEAN", "Defaults to false. True only after user explicitly confirmed tapping a sensitive button.")
                     ),
                     required = listOf("target")
                 )
@@ -414,11 +447,11 @@ object NovaDeviceTools {
             put(
                 buildRestDeclaration(
                     name = TOOL_INPUT_TEXT,
-                    description = "Type text into the focused or specified input box on screen, and optionally press Send/Search.",
+                    description = "Type text into a visible editable field on screen (never password fields), and optionally trigger Search/Enter.",
                     properties = mapOf(
-                        "text" to jsonParam("STRING", "Text to enter into the input box."),
-                        "field_hint" to jsonParam("STRING", "Optional hint/label of the input box."),
-                        "submit" to jsonParam("BOOLEAN", "True to automatically press Send/Search/Enter after typing.")
+                        "text" to jsonParam("STRING", "Exact text to enter into the input field."),
+                        "field_hint" to jsonParam("STRING", "Optional hint or label of the target input box."),
+                        "submit" to jsonParam("BOOLEAN", "Defaults to false. True only to trigger Search/Enter after typing.")
                     ),
                     required = listOf("text")
                 )
@@ -426,7 +459,7 @@ object NovaDeviceTools {
             put(
                 buildRestDeclaration(
                     name = TOOL_SCROLL_SCREEN,
-                    description = "Scroll or swipe the current Android screen (down, up, left, right, next, previous).",
+                    description = "Scroll or swipe the current Android screen vertically or horizontally.",
                     properties = mapOf(
                         "direction" to jsonEnumParam(SCROLL_DIRECTIONS, "Swipe direction.")
                     ),
@@ -436,27 +469,39 @@ object NovaDeviceTools {
             put(
                 buildRestDeclaration(
                     name = TOOL_GO_BACK,
-                    description = "Press the Android Back navigation button globally."
+                    description = "Press the Android Back navigation button globally via Accessibility."
                 )
             )
             put(
                 buildRestDeclaration(
                     name = TOOL_GO_HOME,
-                    description = "Navigate to the Android Home screen globally."
+                    description = "Navigate to the Android Home screen globally via Accessibility."
+                )
+            )
+            put(
+                buildRestDeclaration(
+                    name = TOOL_OPEN_NOTIFICATIONS,
+                    description = "Open the Android notification shade via Accessibility."
+                )
+            )
+            put(
+                buildRestDeclaration(
+                    name = TOOL_OPEN_QUICK_SETTINGS,
+                    description = "Open Android Quick Settings via Accessibility."
                 )
             )
             put(
                 buildRestDeclaration(
                     name = TOOL_TAKE_SCREENSHOT,
-                    description = "Take a native Android system screenshot of the current screen."
+                    description = "Take a native Android system screenshot (Android 9+ with Accessibility enabled)."
                 )
             )
             put(
                 buildRestDeclaration(
                     name = TOOL_SEARCH_CONTACT,
-                    description = "Search the user's saved Android Contacts by name or phone number.",
+                    description = "Search saved Android Contacts by specific name or phone digits (minimum 2 characters, up to 5 matches).",
                     properties = mapOf(
-                        "query" to jsonParam("STRING", "Contact name or partial phone digits to search for.")
+                        "query" to jsonParam("STRING", "Contact name or partial phone digits.")
                     ),
                     required = listOf("query")
                 )
@@ -464,33 +509,35 @@ object NovaDeviceTools {
             put(
                 buildRestDeclaration(
                     name = TOOL_SEARCH_PHOTOS,
-                    description = "Search photos in the user's Android Gallery / MediaStore by folder, filename, date, or 'latest'.",
+                    description = "Search recent photos in Android Gallery via scoped MediaStore by folder, filename, date, or 'latest'.",
                     properties = mapOf(
                         "query" to jsonParam("STRING", "Keyword such as 'latest', 'Camera', 'Screenshots', or filename."),
-                        "limit" to jsonParam("INTEGER", "Maximum number of photo matches to return.")
+                        "limit" to jsonParam("INTEGER", "Maximum number of photo matches to return (1 to 8).")
                     )
                 )
             )
             put(
                 buildRestDeclaration(
                     name = TOOL_SHARE_PHOTO,
-                    description = "Share a Gallery photo directly to WhatsApp, Instagram, Telegram, or another app.",
+                    description = "Share a Gallery photo (scoped content:// URI) to WhatsApp, Instagram, Telegram, or another app after explicit user confirmation.",
                     properties = mapOf(
-                        "photo_uri" to jsonParam("STRING", "Exact content:// URI from search_photos."),
+                        "photo_uri" to jsonParam("STRING", "Scoped content:// URI from search_photos."),
                         "query" to jsonParam("STRING", "Keyword such as 'latest' if photo_uri is omitted."),
                         "target_app" to jsonParam("STRING", "Destination app such as 'whatsapp', 'instagram', or 'telegram'."),
-                        "caption" to jsonParam("STRING", "Optional caption to include with the photo.")
+                        "caption" to jsonParam("STRING", "Optional caption provided by the user."),
+                        "confirmed" to jsonParam("BOOLEAN", "Defaults to false. Set true ONLY after explicit user confirmation.")
                     )
                 )
             )
             put(
                 buildRestDeclaration(
                     name = TOOL_AUTOMATE_WHATSAPP,
-                    description = "Autonomously resolve a contact name or phone number, open their WhatsApp chat, type the message, and tap Send automatically via Accessibility.",
+                    description = "Prepare and (only after explicit user confirmation) send a WhatsApp message. Resolves contacts safely and defaults auto_send and confirmed to false.",
                     properties = mapOf(
                         "recipient" to jsonParam("STRING", "Contact name or phone number."),
-                        "message" to jsonParam("STRING", "Message text to send."),
-                        "auto_send" to jsonParam("BOOLEAN", "True to click Send automatically.")
+                        "message" to jsonParam("STRING", "Exact message text provided by the user."),
+                        "auto_send" to jsonParam("BOOLEAN", "Defaults to false. Set true ONLY when confirmed=true."),
+                        "confirmed" to jsonParam("BOOLEAN", "Defaults to false. Set true ONLY after explicit user confirmation.")
                     ),
                     required = listOf("recipient", "message")
                 )
@@ -498,11 +545,12 @@ object NovaDeviceTools {
             put(
                 buildRestDeclaration(
                     name = TOOL_AUTOMATE_YOUTUBE,
-                    description = "Open YouTube, search for a channel or video query, optionally play the top video, and optionally tap Subscribe.",
+                    description = "Open YouTube, search for a video or channel, optionally play and verify playback, and (ONLY with subscribe_confirmed=true) subscribe to a channel.",
                     properties = mapOf(
                         "query" to jsonParam("STRING", "Video title, topic, or channel name to search on YouTube."),
-                        "auto_play" to jsonParam("BOOLEAN", "True to open/play the top matching video."),
-                        "subscribe" to jsonParam("BOOLEAN", "True to automatically tap Subscribe.")
+                        "auto_play" to jsonParam("BOOLEAN", "Defaults to true. Opens the matching video result and verifies playback."),
+                        "subscribe" to jsonParam("BOOLEAN", "Defaults to false. True if the user asked to subscribe."),
+                        "subscribe_confirmed" to jsonParam("BOOLEAN", "Defaults to false. Set true ONLY after explicit user confirmation.")
                     ),
                     required = listOf("query")
                 )
@@ -510,13 +558,13 @@ object NovaDeviceTools {
             put(
                 buildRestDeclaration(
                     name = TOOL_LOCK_SCREEN,
-                    description = "Immediately lock the Android device screen using Accessibility Global Action or Device Administrator."
+                    description = "Lock the Android device screen using supported Accessibility Global Action or Device Administrator."
                 )
             )
             put(
                 buildRestDeclaration(
                     name = TOOL_WAKE_SCREEN,
-                    description = "Wake up the Android screen and bring the personal assistant overlay to the front."
+                    description = "Wake the Android screen and show the lock screen or assistant. Cannot bypass device lock credentials."
                 )
             )
             put(
@@ -531,7 +579,7 @@ object NovaDeviceTools {
             put(
                 buildRestDeclaration(
                     name = TOOL_SET_BRIGHTNESS,
-                    description = "Set the Android phone screen brightness to a specific percentage from 0 to 100.",
+                    description = "Set the Android phone screen brightness to a specific percentage from 0 to 100 and verify the result.",
                     properties = mapOf(
                         "percent" to jsonParam("INTEGER", "Target screen brightness percentage from 0 to 100.")
                     ),
@@ -558,7 +606,7 @@ object NovaDeviceTools {
             put(
                 buildRestDeclaration(
                     name = TOOL_TOGGLE_WIFI,
-                    description = "Toggle Wi-Fi on or off by opening the official Android Wi-Fi / Internet connectivity panel.",
+                    description = "Open the official Android Wi-Fi / Internet connectivity panel.",
                     properties = mapOf(
                         "enable" to jsonParam("BOOLEAN", "True to turn Wi-Fi on, false to turn Wi-Fi off.")
                     )
@@ -567,7 +615,7 @@ object NovaDeviceTools {
             put(
                 buildRestDeclaration(
                     name = TOOL_TOGGLE_BLUETOOTH,
-                    description = "Toggle Bluetooth on or off by opening the official Android Bluetooth settings screen.",
+                    description = "Open the official Android Bluetooth settings screen.",
                     properties = mapOf(
                         "enable" to jsonParam("BOOLEAN", "True to turn Bluetooth on, false to turn Bluetooth off.")
                     )
@@ -576,7 +624,7 @@ object NovaDeviceTools {
             put(
                 buildRestDeclaration(
                     name = TOOL_TOGGLE_AIRPLANE_MODE,
-                    description = "Toggle Airplane / Flight Mode by opening Android Airplane Mode settings.",
+                    description = "Open Android Airplane Mode settings.",
                     properties = mapOf(
                         "enable" to jsonParam("BOOLEAN", "True to enable Airplane Mode, false to disable.")
                     )
@@ -585,25 +633,25 @@ object NovaDeviceTools {
             put(
                 buildRestDeclaration(
                     name = TOOL_GET_BATTERY_STATUS,
-                    description = "Check real-time Android battery percentage, charging status, and charging power source."
+                    description = "Read real-time Android battery percentage, charging status, and power source."
                 )
             )
             put(
                 buildRestDeclaration(
                     name = TOOL_GET_STORAGE_INFO,
-                    description = "Check real-time available and total internal Storage (GB) AND available/total RAM (GB)."
+                    description = "Read real-time available and total internal Storage (GB) and RAM (GB)."
                 )
             )
             put(
                 buildRestDeclaration(
                     name = TOOL_GET_DEVICE_INFO,
-                    description = "Read the Android device model, OS version, RAM, and exact current local time and date."
+                    description = "Read Android device model, OS version, RAM, and local date/time."
                 )
             )
             put(
                 buildRestDeclaration(
                     name = TOOL_OPEN_APP,
-                    description = "Launch any installed Android application by name (YouTube, WhatsApp, Instagram, Gallery, Photos, Chrome, Maps, Spotify, Gmail, Camera, Settings, etc.).",
+                    description = "Launch an installed Android application by name and verify when Accessibility is enabled.",
                     properties = mapOf(
                         "app_name" to jsonParam("STRING", "Human-readable name of the Android app to open.")
                     ),
@@ -629,21 +677,23 @@ object NovaDeviceTools {
             put(
                 buildRestDeclaration(
                     name = TOOL_MAKE_PHONE_CALL,
-                    description = "Call a saved contact by name or dial a phone number directly, with optional speakerphone.",
+                    description = "Resolve a contact or phone number and place a call (or open dialer) ONLY after explicit user confirmation.",
                     properties = mapOf(
-                        "contact_name" to jsonParam("STRING", "Saved contact name to look up and call."),
+                        "contact_name" to jsonParam("STRING", "Saved contact name to look up."),
                         "phone_number" to jsonParam("STRING", "Phone number digits to dial."),
-                        "speakerphone" to jsonParam("BOOLEAN", "True to enable speakerphone during the call.")
+                        "speakerphone" to jsonParam("BOOLEAN", "Defaults to false. True to request verified speakerphone routing."),
+                        "confirmed" to jsonParam("BOOLEAN", "Defaults to false. Set true ONLY after explicit user confirmation.")
                     )
                 )
             )
             put(
                 buildRestDeclaration(
                     name = TOOL_SEND_WHATSAPP_MESSAGE,
-                    description = "Send or draft a WhatsApp message to a phone number or contact.",
+                    description = "Draft or prepare a WhatsApp message to a phone number or contact after explicit user confirmation.",
                     properties = mapOf(
                         "recipient" to jsonParam("STRING", "Recipient phone number or contact name."),
-                        "message" to jsonParam("STRING", "Message text to pre-fill in WhatsApp.")
+                        "message" to jsonParam("STRING", "Exact message text provided by the user."),
+                        "confirmed" to jsonParam("BOOLEAN", "Defaults to false. Set true ONLY after explicit user confirmation.")
                     )
                 )
             )

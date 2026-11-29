@@ -245,6 +245,23 @@ class VoiceViewModel(
         _actionError.value = null
         _suggestedSettingsAction.value = null
         _pendingDeviceConfirmation.value = null
+
+        if (!voiceEngine.isRecognitionAvailable.value) {
+            isLiveSessionActive = false
+            _orbState.value = OrbState.ERROR
+            _actionError.value =
+                "Voice recognition is unavailable on this device. You can still type your command below."
+            return
+        }
+
+        if (!voiceEngine.hasRecordAudioPermission()) {
+            isLiveSessionActive = false
+            _orbState.value = OrbState.ERROR
+            _actionError.value =
+                "Microphone permission is required for voice input. Grant Microphone access or type below."
+            return
+        }
+
         if (!fromAutoResume) {
             _transcript.value = ""
         }
