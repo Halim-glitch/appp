@@ -18,7 +18,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -57,6 +60,7 @@ import com.example.services.subscription.CloudFunctionPurchaseVerificationGatewa
 import com.example.services.subscription.PlayBillingService
 import com.example.services.subscription.SubscriptionManager
 import com.example.services.subscription.SubscriptionRepository
+import com.example.services.voice.AssistantReturnCoordinator
 import com.example.services.voice.NovaVoiceEngine
 import com.example.services.voice.VoiceAssistantForegroundService
 import com.example.ui.admin.AdminDashboardScreen
@@ -406,6 +410,36 @@ private fun AuthenticatedNovaShell(
     val openDetailRoute: (String) -> Unit = { route ->
         navController.navigate(route) {
             launchSingleTop = true
+        }
+    }
+
+    // Observe explicit assistant deep-links (e.g. Voice notification tap or wake overlay)
+    val pendingAssistantRoute by AssistantReturnCoordinator.pendingRoute.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingAssistantRoute) {
+        val target = AssistantReturnCoordinator.consumePendingRoute() ?: return@LaunchedEffect
+        if (target != currentRoute) {
+            navigateToRoute(target)
+        }
+    }
+
+    // Automatically return to Voice Assistant screen when resuming the app after an active voice
+    // session or voice-triggered external switch, while preserving full conversation state.
+    val appLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(appLifecycleOwner, currentRoute) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (AssistantReturnCoordinator.shouldAutoReturnToVoice() &&
+                    currentRoute != NovaRoutes.VOICE &&
+                    !isFullScreenOverlayRoute
+                ) {
+                    AssistantReturnCoordinator.clearAutoReturnToVoice()
+                    navigateToRoute(NovaRoutes.VOICE)
+                }
+            }
+        }
+        appLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            appLifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 

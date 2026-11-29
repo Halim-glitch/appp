@@ -439,6 +439,102 @@ class NovaAgentSafetyAndReliabilityTest {
         assertFalse(orchestrator.shouldAutoAttachScreenVision("Brightness 50 percent kar do"))
     }
 
+    // 15. Prevent duplicate speech & coordinate foreground/background mic ownership
+    @Test
+    fun speechDeduplicationAndMicOwnershipPreventDuplicateSpeechAndMicRaces() {
+        var nowMs = 100_000L
+        val dedupe = com.example.services.voice.SpeechDeduplicationGuard(
+            windowMs = 4_500L,
+            clockMs = { nowMs }
+        )
+
+        assertTrue(dedupe.shouldAllowAndRecord("Flashlight turned on."))
+        // Identical utterance within 4.5s is suppressed
+        nowMs += 1_200L
+        assertFalse(dedupe.shouldAllowAndRecord("Flashlight turned on!"))
+        // Explicit user replay overrides dedupe
+        assertTrue(dedupe.shouldAllowAndRecord("Flashlight turned on.", forceAllow = true))
+        // Different utterance is allowed immediately
+        assertTrue(dedupe.shouldAllowAndRecord("Battery is at 82 percent."))
+        // After dedupe window expires, same utterance is allowed again
+        nowMs += 5_000L
+        assertTrue(dedupe.shouldAllowAndRecord("Battery is at 82 percent."))
+
+        // Foreground voice claims mic and blocks background service from stealing it
+        com.example.services.voice.VoiceSessionCoordinator.claimForegroundVoice()
+        assertFalse(com.example.services.voice.VoiceSessionCoordinator.canBackgroundServiceUseMic())
+        assertFalse(com.example.services.voice.VoiceSessionCoordinator.claimBackgroundServiceIfAllowed())
+        com.example.services.voice.VoiceSessionCoordinator.releaseForegroundVoice()
+        assertTrue(com.example.services.voice.VoiceSessionCoordinator.canBackgroundServiceUseMic())
+        assertTrue(com.example.services.voice.VoiceSessionCoordinator.claimBackgroundServiceIfAllowed())
+        com.example.services.voice.VoiceSessionCoordinator.releaseBackgroundService()
+    }
+
+    // 16. Adaptive battery-aware backoff & automatic return to Assistant Voice screen
+    @Test
+    fun voiceBackoffScalesForBatteryAndAssistantReturnTracksVoiceSession() {
+        val postSpeak = com.example.services.voice.VoiceLoopBackoffPolicy.foregroundPostSpeakDelayMs(audioPlayed = true)
+        assertTrue("Post-speak resume should be snappy (<400ms)", postSpeak in 150L..399L)
+
+        val silence0 = com.example.services.voice.VoiceLoopBackoffPolicy.foregroundSilenceRetryDelayMs(0)
+        val silence4 = com.example.services.voice.VoiceLoopBackoffPolicy.foregroundSilenceRetryDelayMs(4)
+        assertTrue("Silence retries should back off gently", silence4 > silence0)
+
+        val bgActive = com.example.services.voice.VoiceLoopBackoffPolicy.backgroundRestartDelayMs(
+            consecutiveIdleOrErrorCycles = 0,
+            isScreenInteractive = true,
+            isPowerSaveMode = false
+        )
+        val bgScreenOffPowerSave = com.example.services.voice.VoiceLoopBackoffPolicy.backgroundRestartDelayMs(
+            consecutiveIdleOrErrorCycles = 3,
+            isScreenInteractive = false,
+            isPowerSaveMode = true
+        )
+        assertTrue("Screen-off + Power Save should throttle background polling strongly", bgScreenOffPowerSave > bgActive * 8)
+
+        // Assistant return coordinator tracks deep-link route and timed auto-return
+        com.example.services.voice.AssistantReturnCoordinator.clearAutoReturnToVoice()
+        com.example.services.voice.AssistantReturnCoordinator.requestRoute(com.example.ui.navigation.NovaRoutes.VOICE)
+        assertEquals(
+            com.example.ui.navigation.NovaRoutes.VOICE,
+            com.example.services.voice.AssistantReturnCoordinator.consumePendingRoute()
+        )
+        assertEquals(null, com.example.services.voice.AssistantReturnCoordinator.consumePendingRoute())
+
+        com.example.services.voice.AssistantReturnCoordinator.markVoiceSessionForAutoReturn(clockMs = 1_000L)
+        assertTrue(com.example.services.voice.AssistantReturnCoordinator.shouldAutoReturnToVoice(nowMs = 60_000L))
+        assertFalse(com.example.services.voice.AssistantReturnCoordinator.shouldAutoReturnToVoice(nowMs = 1_000_000L))
+    }
+
+    // 17. Smart automation: safe single-step commands run directly without unnecessary confirmations
+    @Test
+    fun smartAutomationExecutesSafeCommandsDirectlyAndRoutesMultiStepToAgent() {
+        val parser = com.example.services.device.VoiceCommandParser(enableGeminiFallback = false)
+
+        val brightness = parser.parseLocally("Hey Jarvis, set brightness to 70 percent", callsign = "Jarvis")
+        assertTrue(brightness != null)
+        assertFalse("Safe brightness change must not require confirmation", brightness!!.requiresConfirmation)
+        assertTrue(parser.isSafeSingleStepFastPath("Hey Jarvis, set brightness to 70 percent", brightness))
+
+        val mute = parser.parseLocally("Mute volume")
+        assertTrue(mute != null)
+        assertFalse("Safe mute volume must not require confirmation", mute!!.requiresConfirmation)
+        assertTrue(parser.isSafeSingleStepFastPath("Mute volume", mute))
+
+        val flashlight = parser.parseLocally("Hey Nova, turn on flashlight")
+        assertTrue(flashlight != null)
+        assertTrue(parser.isSafeSingleStepFastPath("Hey Nova, turn on flashlight", flashlight!!))
+
+        // Multi-step command must NOT hijack Gemini's 31-tool agent via fast-path
+        val multiStep = parser.parseLocally("Open YouTube and play latest AI news")
+        if (multiStep != null) {
+            assertFalse(
+                "Multi-step YouTube play request must route to full AI agent, not single-step fast path",
+                parser.isSafeSingleStepFastPath("Open YouTube and play latest AI news", multiStep)
+            )
+        }
+    }
+
     private class InMemoryVaultPersistence : KeyVaultPersistence {
         private val store = LinkedHashMap<String, String>()
         override fun readString(key: String): String? = store[key]

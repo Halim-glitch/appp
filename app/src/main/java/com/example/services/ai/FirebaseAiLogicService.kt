@@ -97,7 +97,7 @@ class FirebaseAiLogicService(
 
         val toolsEnabled = toolExecutor != null && config.enableDeviceTools
         val systemPrompt = buildSystemInstruction(config, toolsEnabled)
-        val timeoutMs = config.timeoutMs.coerceIn(45_000L, 120_000L)
+        val timeoutMs = config.timeoutMs.coerceIn(15_000L, 120_000L)
         val modelChain = resolveModelChain(config.modelId)
         val initialScreenBitmap = decodeScreenBitmap(config.attachedScreenJpegBase64)
         var lastException: Exception? = null

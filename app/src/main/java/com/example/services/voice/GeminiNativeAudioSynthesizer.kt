@@ -45,15 +45,19 @@ class GeminiNativeAudioSynthesizer(
     @Volatile
     private var isCancelled: Boolean = false
 
+    @Volatile
+    private var nativeTtsCooldownUntilMs: Long = 0L
+
     fun hasEligibleNativeKey(): Boolean {
+        if (System.currentTimeMillis() < nativeTtsCooldownUntilMs) return false
         val repo = userKeyRepository ?: return false
         return repo.shouldRouteThroughUserKeys() && repo.selectOrderedCandidatesForRequest().isNotEmpty()
     }
 
     /**
      * Attempts to synthesize and play [text] using Gemini Native Audio for [preset].
-     * Returns `true` if native Gemini audio played to completion (or was explicitly stopped),
-     * or `false` if unavailable so caller immediately uses Google Neural Network TTS.
+     * Uses a tight latency budget and automatic cooldown circuit breaker so replies
+     * never stall waiting on slow/unavailable native TTS endpoints.
      */
     suspend fun synthesizeAndPlay(
         text: String,
@@ -62,41 +66,41 @@ class GeminiNativeAudioSynthesizer(
         pitch: Float,
         onPlaybackStarted: () -> Unit
     ): Boolean = withContext(Dispatchers.IO) {
+        if (System.currentTimeMillis() < nativeTtsCooldownUntilMs) return@withContext false
         val repo = userKeyRepository ?: return@withContext false
         if (!repo.shouldRouteThroughUserKeys()) return@withContext false
-        val candidates = repo.selectOrderedCandidatesForRequest()
-        if (candidates.isEmpty()) return@withContext false
+        val candidate = repo.selectOrderedCandidatesForRequest().firstOrNull() ?: return@withContext false
 
         // Keep native TTS turns snappy so replies begin speaking quickly
         val trimmedText = text.trim().take(MAX_NATIVE_TTS_CHARS)
         if (trimmedText.isEmpty()) return@withContext false
 
         isCancelled = false
+        currentCoroutineContext().ensureActive()
+        val rawKey = repo.revealRawKey(candidate.id) ?: return@withContext false
+        val ttsModel = NATIVE_TTS_MODELS.first()
+        if (isCancelled) return@withContext true
 
-        for (candidate in candidates.take(2)) {
-            currentCoroutineContext().ensureActive()
-            val rawKey = repo.revealRawKey(candidate.id) ?: continue
-            for (ttsModel in NATIVE_TTS_MODELS) {
-                currentCoroutineContext().ensureActive()
-                if (isCancelled) return@withContext true
+        val pcmAudio = requestPcmAudio(
+            rawApiKey = rawKey,
+            modelId = ttsModel,
+            text = trimmedText,
+            preset = preset
+        )
+        if (pcmAudio != null && pcmAudio.pcmBytes.isNotEmpty()) {
+            playPcmAudio(
+                pcmBytes = pcmAudio.pcmBytes,
+                sampleRateHz = pcmAudio.sampleRateHz,
+                speed = speed,
+                pitch = pitch,
+                onPlaybackStarted = onPlaybackStarted
+            )
+            return@withContext true
+        }
 
-                val pcmAudio = requestPcmAudio(
-                    rawApiKey = rawKey,
-                    modelId = ttsModel,
-                    text = trimmedText,
-                    preset = preset
-                )
-                if (pcmAudio != null && pcmAudio.pcmBytes.isNotEmpty()) {
-                    playPcmAudio(
-                        pcmBytes = pcmAudio.pcmBytes,
-                        sampleRateHz = pcmAudio.sampleRateHz,
-                        speed = speed,
-                        pitch = pitch,
-                        onPlaybackStarted = onPlaybackStarted
-                    )
-                    return@withContext true
-                }
-            }
+        // Trip short circuit breaker so subsequent turns speak immediately via Google Neural TTS
+        if (!isCancelled) {
+            nativeTtsCooldownUntilMs = System.currentTimeMillis() + NATIVE_TTS_FAILURE_COOLDOWN_MS
         }
         false
     }
@@ -141,8 +145,8 @@ class GeminiNativeAudioSynthesizer(
                     instanceFollowRedirects = false
                 }
                 requestMethod = "POST"
-                connectTimeout = 8_000
-                readTimeout = 16_000
+                connectTimeout = 2_500
+                readTimeout = 4_500
                 doInput = true
                 doOutput = true
                 useCaches = false
@@ -267,6 +271,7 @@ class GeminiNativeAudioSynthesizer(
         private const val GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com"
         private const val MAX_NATIVE_TTS_CHARS = 900
         private const val DEFAULT_PCM_SAMPLE_RATE = 24_000
+        private const val NATIVE_TTS_FAILURE_COOLDOWN_MS = 10 * 60 * 1000L
 
         val NATIVE_TTS_MODELS = listOf(
             "gemini-2.5-flash-preview-tts",

@@ -40,6 +40,23 @@ class DeviceControlRepository(
     }
 
     /**
+     * Executes clear, safe, single-step local device commands immediately on-device
+     * (<100ms, zero cloud latency, no unnecessary confirmation prompts).
+     * Returns `null` for conversational prompts, sensitive actions, or multi-step workflows
+     * so they proceed cleanly to the full Gemini tool-calling agent.
+     */
+    suspend fun tryExecuteSafeLocalFastPath(
+        input: String,
+        callsign: String = "Nova"
+    ): DeviceExecutionResult? {
+        val parsed = parser.parseLocally(input, callsign) ?: return null
+        if (!parser.isSafeSingleStepFastPath(input, parsed)) return null
+        val validated = validator.validate(parsed) as? DeviceActionValidator.ValidationOutcome.Valid ?: return null
+        if (validated.command.requiresConfirmation) return null
+        return processStructuredCommand(validated.command, confirmed = true)
+    }
+
+    /**
      * Validates and executes a structured command, honoring confirmation rules.
      */
     suspend fun processStructuredCommand(

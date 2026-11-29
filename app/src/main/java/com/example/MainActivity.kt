@@ -22,6 +22,7 @@ class MainActivity : ComponentActivity() {
         // Configure Firebase App Check with launch intent before UI, ViewModels, or Firebase operations
         configureAppCheck(this, intent)
         applyWakeOverlayIfRequested(intent)
+        dispatchAssistantRouteFromIntent(intent)
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -39,6 +40,22 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applyWakeOverlayIfRequested(intent)
+        dispatchAssistantRouteFromIntent(intent)
+    }
+
+    private fun dispatchAssistantRouteFromIntent(launchIntent: Intent?) {
+        val explicitRoute = launchIntent?.getStringExtra(EXTRA_OPEN_ROUTE)?.trim().orEmpty()
+        val isWakeOverlay = launchIntent?.getBooleanExtra(EXTRA_WAKE_ASSISTANT_OVERLAY, false) == true
+        when {
+            explicitRoute.isNotEmpty() -> {
+                com.example.services.voice.AssistantReturnCoordinator.requestRoute(explicitRoute)
+            }
+            isWakeOverlay -> {
+                com.example.services.voice.AssistantReturnCoordinator.requestRoute(
+                    com.example.ui.navigation.NovaRoutes.VOICE
+                )
+            }
+        }
     }
 
     private fun applyWakeOverlayIfRequested(launchIntent: Intent?) {
@@ -64,5 +81,6 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_WAKE_ASSISTANT_OVERLAY = "com.example.extra.WAKE_ASSISTANT_OVERLAY"
+        const val EXTRA_OPEN_ROUTE = "com.example.extra.OPEN_ROUTE"
     }
 }

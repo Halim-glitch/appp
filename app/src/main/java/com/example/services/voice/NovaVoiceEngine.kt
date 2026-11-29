@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -83,11 +85,37 @@ class NovaVoiceEngine(
     private var activeNativeSpeechJob: Job? = null
 
     private var audioFocusRequest: AudioFocusRequest? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
+    private var onAudioInterruptedCallback: ((String) -> Unit)? = null
+    private var onAudioRestoredCallback: (() -> Unit)? = null
     private var latestPartialTranscript: String = ""
     private var activeSessionToken: Long = 0L
     private var sttResultWatchdog: Runnable? = null
     private var ttsCompletionWatchdog: Runnable? = null
     private var activeSpeechToken: Long = 0L
+
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        mainHandler.post {
+            when (focusChange) {
+                AudioManager.AUDIOFOCUS_LOSS,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    val wasActive = _isListening.value || _isSpeaking.value
+                    if (_isListening.value) {
+                        cancelListeningInternal()
+                    }
+                    if (_isSpeaking.value) {
+                        stopSpeakingInternal(abandonFocus = false)
+                    }
+                    if (wasActive) {
+                        onAudioInterruptedCallback?.invoke("Audio interrupted by another app or call.")
+                    }
+                }
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    onAudioRestoredCallback?.invoke()
+                }
+            }
+        }
+    }
 
     private val _isRecognitionAvailable = MutableStateFlow(
         SpeechRecognizer.isRecognitionAvailable(appContext)
@@ -111,6 +139,43 @@ class NovaVoiceEngine(
 
     init {
         initTts()
+        registerAudioDeviceMonitor()
+    }
+
+    fun setAudioInterruptionListener(
+        onInterrupted: ((String) -> Unit)?,
+        onRestored: (() -> Unit)? = null
+    ) {
+        onAudioInterruptedCallback = onInterrupted
+        onAudioRestoredCallback = onRestored
+    }
+
+    private fun registerAudioDeviceMonitor() {
+        val am = audioManager ?: return
+        try {
+            val callback = object : AudioDeviceCallback() {
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    val hadMicOrBtDisconnect = removedDevices?.any { dev ->
+                        dev.isSource ||
+                            dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                            dev.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            dev.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    } == true
+                    if (hadMicOrBtDisconnect && (_isListening.value || _isSpeaking.value)) {
+                        Log.w(TAG, "Audio input/headset disconnected during active voice turn; resetting cleanly")
+                        if (_isListening.value) {
+                            cancelListeningInternal()
+                        }
+                        onAudioInterruptedCallback?.invoke("Microphone or headset disconnected. Switching audio route…")
+                    }
+                }
+            }
+            audioDeviceCallback = callback
+            am.registerAudioDeviceCallback(callback, mainHandler)
+        } catch (e: Exception) {
+            Log.w(TAG, "AudioDeviceCallback registration skipped", e)
+        }
     }
 
     private fun initTts() {
@@ -347,7 +412,8 @@ class NovaVoiceEngine(
         onPartialResult: (String) -> Unit,
         onFinalResult: (String) -> Unit,
         onError: (String) -> Unit,
-        onNoSpeech: (String) -> Unit = onError
+        onNoSpeech: (String) -> Unit = onError,
+        onRecoverableError: (String) -> Unit = onError
     ) {
         startListeningInternal(
             languagePreference = languagePreference,
@@ -355,6 +421,7 @@ class NovaVoiceEngine(
             onFinalResult = onFinalResult,
             onError = onError,
             onNoSpeech = onNoSpeech,
+            onRecoverableError = onRecoverableError,
             retryAttempt = 0
         )
     }
@@ -365,6 +432,7 @@ class NovaVoiceEngine(
         onFinalResult: (String) -> Unit,
         onError: (String) -> Unit,
         onNoSpeech: (String) -> Unit,
+        onRecoverableError: (String) -> Unit,
         retryAttempt: Int
     ) {
         mainHandler.post {
@@ -383,7 +451,7 @@ class NovaVoiceEngine(
             }
 
             if (!verifyMicrophoneHardwareReady()) {
-                onError("Microphone is busy or unavailable. Close other recording apps and try again.")
+                onRecoverableError("Microphone is momentarily busy or disconnected. Reconnecting…")
                 return@post
             }
 
@@ -434,7 +502,7 @@ class NovaVoiceEngine(
                             }
                         }
                         sttResultWatchdog = watchdog
-                        mainHandler.postDelayed(watchdog, 4_500L)
+                        mainHandler.postDelayed(watchdog, 2_600L)
                     }
 
                     override fun onError(error: Int) {
@@ -463,9 +531,10 @@ class NovaVoiceEngine(
                                     onFinalResult = onFinalResult,
                                     onError = onError,
                                     onNoSpeech = onNoSpeech,
+                                    onRecoverableError = onRecoverableError,
                                     retryAttempt = 1
                                 )
-                            }, 350L)
+                            }, 320L)
                             return
                         }
 
@@ -476,16 +545,16 @@ class NovaVoiceEngine(
                             }
                             SpeechRecognizer.ERROR_CLIENT -> onNoSpeech("")
                             SpeechRecognizer.ERROR_AUDIO ->
-                                onError("Microphone audio capture error. Please retry.")
+                                onRecoverableError("Microphone audio stream interrupted. Reconnecting…")
                             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
                                 onError("Microphone permission is required.")
                             SpeechRecognizer.ERROR_NETWORK,
                             SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                                onError("Speech recognition network drop. Check your connection or type below.")
+                                onRecoverableError("Speech recognition network drop. Retrying…")
                             SpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
-                                onError("Speech recognizer is busy. Tap again in a second.")
+                                onRecoverableError("Speech recognizer was briefly busy. Reconnecting…")
                             SpeechRecognizer.ERROR_SERVER ->
-                                onError("Speech recognition service briefly unavailable. Please retry.")
+                                onRecoverableError("Speech service hiccup. Reconnecting…")
                             else ->
                                 onNoSpeech("Tap the orb and speak clearly.")
                         }
@@ -556,14 +625,15 @@ class NovaVoiceEngine(
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1_500L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2_800L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2_200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 900L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_350L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1_050L)
         }
     }
 
     fun stopListening() {
         mainHandler.post {
+            cancelSttWatchdog()
             try {
                 speechRecognizer?.stopListening()
             } catch (e: Exception) {
@@ -578,17 +648,24 @@ class NovaVoiceEngine(
 
     fun cancelListening() {
         mainHandler.post {
-            activeSessionToken++
-            latestPartialTranscript = ""
-            try {
-                speechRecognizer?.cancel()
-            } catch (e: Exception) {
-                Log.w(TAG, "Error cancelling recognizer", e)
-            } finally {
-                _isListening.value = false
-                _rmsLevel.value = 0f
-                abandonAudioFocus()
-            }
+            cancelListeningInternal()
+        }
+    }
+
+    private fun cancelListeningInternal() {
+        activeSessionToken++
+        cancelSttWatchdog()
+        latestPartialTranscript = ""
+        try {
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+            speechRecognizer = null
+        } catch (e: Exception) {
+            Log.w(TAG, "Error cancelling recognizer", e)
+        } finally {
+            _isListening.value = false
+            _rmsLevel.value = 0f
+            abandonAudioFocus()
         }
     }
 
@@ -631,12 +708,20 @@ class NovaVoiceEngine(
         preferredVoiceName: String,
         speechPitch: Float = 1.0f,
         previewTagId: String? = null,
+        allowDuplicate: Boolean = false,
         onStart: () -> Unit = {},
         onComplete: () -> Unit = {},
         onError: (String) -> Unit = {}
     ) {
         val spokenText = stripMarkdownForSpeech(text)
         if (spokenText.isBlank()) {
+            onComplete()
+            return
+        }
+
+        val shouldBypassDedupe = allowDuplicate || previewTagId != null
+        if (!VoiceSessionCoordinator.globalSpeechDedupe.shouldAllowAndRecord(spokenText, forceAllow = shouldBypassDedupe)) {
+            Log.d(TAG, "Suppressed duplicate speech output within deduplication window")
             onComplete()
             return
         }
@@ -659,9 +744,10 @@ class NovaVoiceEngine(
 
         mainHandler.post {
             stopSpeakingInternal()
+            val speechToken = ++activeSpeechToken
             _previewingVoiceId.value = previewTagId
 
-            // Tier 1: Prioritize Gemini Native Audio Voices (Aoede, Kore, Charon, Puck) when configured
+            // Tier 1: Fast Gemini Native Audio (with short timeout + failure circuit breaker)
             if (resolvedPreset != null && nativeAudioSynthesizer.hasEligibleNativeKey()) {
                 activeNativeSpeechJob = engineScope.launch {
                     try {
@@ -676,7 +762,7 @@ class NovaVoiceEngine(
                             pitch = clampedPitch,
                             onPlaybackStarted = {
                                 mainHandler.post {
-                                    if (!startedCallbackFired) {
+                                    if (speechToken == activeSpeechToken && !startedCallbackFired) {
                                         startedCallbackFired = true
                                         _isSpeaking.value = true
                                         request.onStart()
@@ -684,6 +770,7 @@ class NovaVoiceEngine(
                                 }
                             }
                         )
+                        if (speechToken != activeSpeechToken) return@launch
                         if (played) {
                             _isSpeaking.value = false
                             _previewingVoiceId.value = null
@@ -694,12 +781,16 @@ class NovaVoiceEngine(
                             enqueueAndroidNeuralTtsOnMain(request)
                         }
                     } catch (_: CancellationException) {
-                        _isSpeaking.value = false
-                        _previewingVoiceId.value = null
-                        abandonAudioFocus()
+                        if (speechToken == activeSpeechToken) {
+                            _isSpeaking.value = false
+                            _previewingVoiceId.value = null
+                            abandonAudioFocus()
+                        }
                     } catch (e: Exception) {
                         Log.w(TAG, "Gemini native audio fallback triggered", e)
-                        enqueueAndroidNeuralTtsOnMain(request)
+                        if (speechToken == activeSpeechToken) {
+                            enqueueAndroidNeuralTtsOnMain(request)
+                        }
                     }
                 }
             } else {
@@ -812,21 +903,29 @@ class NovaVoiceEngine(
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String?) {
                     if (id?.startsWith(baseId) == true) {
-                        _isSpeaking.value = true
-                        mainHandler.post { request.onStart() }
+                        mainHandler.post {
+                            if (speechToken == activeSpeechToken) {
+                                _isSpeaking.value = true
+                                request.onStart()
+                            }
+                        }
                     }
                 }
 
                 override fun onDone(id: String?) {
                     if (id == activeFinalUtteranceId) {
-                        mainHandler.post { notifyCompletedOnce() }
+                        mainHandler.post {
+                            if (speechToken == activeSpeechToken) {
+                                notifyCompletedOnce()
+                            }
+                        }
                     }
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(id: String?) {
                     mainHandler.post {
-                        if (!completionNotified) {
+                        if (speechToken == activeSpeechToken && !completionNotified) {
                             completionNotified = true
                             cancelTtsWatchdog()
                             _isSpeaking.value = false
@@ -839,7 +938,7 @@ class NovaVoiceEngine(
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
                     mainHandler.post {
-                        if (!completionNotified) {
+                        if (speechToken == activeSpeechToken && !completionNotified) {
                             completionNotified = true
                             cancelTtsWatchdog()
                             _isSpeaking.value = false
@@ -1017,6 +1116,7 @@ class NovaVoiceEngine(
                 }
                 val req = AudioFocusRequest.Builder(focusGain)
                     .setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener(audioFocusChangeListener, mainHandler)
                     .setAcceptsDelayedFocusGain(false)
                     .build()
                 audioFocusRequest = req
@@ -1024,7 +1124,7 @@ class NovaVoiceEngine(
             } else {
                 @Suppress("DEPRECATION")
                 am.requestAudioFocus(
-                    null,
+                    audioFocusChangeListener,
                     AudioManager.STREAM_MUSIC,
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
                 )
@@ -1042,7 +1142,7 @@ class NovaVoiceEngine(
                 audioFocusRequest = null
             } else {
                 @Suppress("DEPRECATION")
-                am.abandonAudioFocus(null)
+                am.abandonAudioFocus(audioFocusChangeListener)
             }
         } catch (e: Exception) {
             Log.w(TAG, "AudioFocus abandon skipped", e)
@@ -1065,7 +1165,7 @@ class NovaVoiceEngine(
         ttsCompletionWatchdog = null
     }
 
-    private fun stopSpeakingInternal() {
+    private fun stopSpeakingInternal(abandonFocus: Boolean = true) {
         activeSpeechToken++
         cancelTtsWatchdog()
         pendingSpeechRequest = null
@@ -1080,19 +1180,31 @@ class NovaVoiceEngine(
         } finally {
             _isSpeaking.value = false
             _previewingVoiceId.value = null
-            abandonAudioFocus()
+            if (abandonFocus) {
+                abandonAudioFocus()
+            }
         }
     }
 
     fun release() {
         mainHandler.post {
             activeSessionToken++
+            activeSpeechToken++
+            cancelSttWatchdog()
+            cancelTtsWatchdog()
+            onAudioInterruptedCallback = null
+            onAudioRestoredCallback = null
             pendingSpeechRequest = null
             activeFinalUtteranceId = null
             activeNativeSpeechJob?.cancel()
             activeNativeSpeechJob = null
             nativeAudioSynthesizer.stop()
             engineScope.cancel()
+            try {
+                audioDeviceCallback?.let { audioManager?.unregisterAudioDeviceCallback(it) }
+                audioDeviceCallback = null
+            } catch (_: Exception) {
+            }
             try {
                 speechRecognizer?.destroy()
                 speechRecognizer = null

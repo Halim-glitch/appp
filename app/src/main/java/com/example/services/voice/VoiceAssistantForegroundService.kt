@@ -96,10 +96,23 @@ class VoiceAssistantForegroundService : Service() {
     private var sessionToken: Long = 0L
     private var isPausedForForegroundApp: Boolean = false
     private var isDestroyed: Boolean = false
+    private var consecutiveIdleOrErrorCycles: Int = 0
+    private var pendingFollowUpWindow: Boolean = false
 
     private val restartRunnable = Runnable {
-        if (!isDestroyed && !isPausedForForegroundApp && phase != ListenPhase.PROCESSING && phase != ListenPhase.SPEAKING) {
-            startRecognizerCycle(targetPhase = ListenPhase.WAKE_WORD)
+        if (!isDestroyed &&
+            !isPausedForForegroundApp &&
+            VoiceSessionCoordinator.canBackgroundServiceUseMic() &&
+            phase != ListenPhase.PROCESSING &&
+            phase != ListenPhase.SPEAKING
+        ) {
+            val nextPhase = if (pendingFollowUpWindow) {
+                pendingFollowUpWindow = false
+                ListenPhase.COMMAND_CAPTURE
+            } else {
+                ListenPhase.WAKE_WORD
+            }
+            startRecognizerCycle(targetPhase = nextPhase)
         }
     }
 
@@ -124,7 +137,10 @@ class VoiceAssistantForegroundService : Service() {
             executor = DeviceActionExecutor(applicationContext, capabilityManager, permissionManager),
             history = null
         )
-        val toolExecutor = DeviceControlToolExecutor(deviceControlRepository)
+        val toolExecutor = DeviceControlToolExecutor(
+            repository = deviceControlRepository,
+            appContext = applicationContext
+        )
         aiOrchestrator = NovaAiOrchestrator(
             context = applicationContext,
             toolExecutor = toolExecutor,
@@ -135,7 +151,24 @@ class VoiceAssistantForegroundService : Service() {
                 toolExecutor = toolExecutor
             )
         )
-        voiceEngine = NovaVoiceEngine(applicationContext, userKeyRepository)
+        voiceEngine = NovaVoiceEngine(applicationContext, userKeyRepository).apply {
+            setAudioInterruptionListener(
+                onInterrupted = {
+                    if (!isDestroyed && phase == ListenPhase.SPEAKING) {
+                        phase = ListenPhase.IDLE
+                        if (!isPausedForForegroundApp) {
+                            consecutiveIdleOrErrorCycles++
+                            scheduleAdaptiveWakeRestart(isNetworkError = false)
+                        }
+                    }
+                },
+                onRestored = {
+                    if (!isDestroyed && !isPausedForForegroundApp && phase == ListenPhase.IDLE) {
+                        scheduleWakeRestart(delayMs = 800L)
+                    }
+                }
+            )
+        }
 
         settingsObserverJob = serviceScope.launch {
             preferencesStore.studioSettings.collectLatest { settings ->
@@ -155,15 +188,18 @@ class VoiceAssistantForegroundService : Service() {
             }
             ACTION_PAUSE_MIC -> {
                 isPausedForForegroundApp = true
+                pendingFollowUpWindow = false
                 cancelActiveRecognizer()
+                VoiceSessionCoordinator.releaseBackgroundService()
                 _activeStatus.value = "Paused while Voice screen is active"
                 updateOngoingNotification("Paused · In-app voice active")
                 return START_STICKY
             }
             ACTION_RESUME_MIC -> {
                 isPausedForForegroundApp = false
+                consecutiveIdleOrErrorCycles = 0
                 if (_isRunning.value && phase != ListenPhase.PROCESSING && phase != ListenPhase.SPEAKING) {
-                    scheduleWakeRestart(delayMs = 500L)
+                    scheduleWakeRestart(delayMs = 550L)
                 }
                 return START_STICKY
             }
@@ -230,6 +266,10 @@ class VoiceAssistantForegroundService : Service() {
     private fun startRecognizerCycle(targetPhase: ListenPhase) {
         mainHandler.post {
             if (isDestroyed || isPausedForForegroundApp) return@post
+            if (!VoiceSessionCoordinator.claimBackgroundServiceIfAllowed()) {
+                _activeStatus.value = "Paused while Voice screen is active"
+                return@post
+            }
             if (!hasRecordAudioPermission()) {
                 stopServiceCleanly()
                 return@post
@@ -237,6 +277,7 @@ class VoiceAssistantForegroundService : Service() {
             if (!SpeechRecognizer.isRecognitionAvailable(applicationContext)) {
                 _activeStatus.value = "Speech recognition unavailable on device"
                 updateOngoingNotification("Speech recognizer unavailable")
+                VoiceSessionCoordinator.releaseBackgroundService()
                 return@post
             }
 
@@ -306,19 +347,17 @@ class VoiceAssistantForegroundService : Service() {
                             return
                         }
 
-                        val delayMs = when (error) {
-                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                                stopServiceCleanly()
-                                return
-                            }
-                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1_200L
-                            SpeechRecognizer.ERROR_NETWORK,
-                            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> 2_500L
-                            else -> 650L
+                        if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                            stopServiceCleanly()
+                            return
                         }
                         if (!isPausedForForegroundApp) {
                             phase = ListenPhase.IDLE
-                            scheduleWakeRestart(delayMs)
+                            VoiceSessionCoordinator.releaseBackgroundService()
+                            consecutiveIdleOrErrorCycles++
+                            val isNetErr = error == SpeechRecognizer.ERROR_NETWORK ||
+                                error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+                            scheduleAdaptiveWakeRestart(isNetworkError = isNetErr)
                         }
                     }
 
@@ -357,7 +396,9 @@ class VoiceAssistantForegroundService : Service() {
     private fun handleRecognizedUtterance(transcript: String, activePhase: ListenPhase) {
         if (transcript.isBlank()) {
             phase = ListenPhase.IDLE
-            scheduleWakeRestart(delayMs = 550L)
+            VoiceSessionCoordinator.releaseBackgroundService()
+            consecutiveIdleOrErrorCycles++
+            scheduleAdaptiveWakeRestart(isNetworkError = false)
             return
         }
 
@@ -365,10 +406,13 @@ class VoiceAssistantForegroundService : Service() {
             val wake = WakeWordDetector.detect(transcript, currentSettings.resolvedCallsign)
             if (!wake.triggered) {
                 phase = ListenPhase.IDLE
-                scheduleWakeRestart(delayMs = 450L)
+                VoiceSessionCoordinator.releaseBackgroundService()
+                consecutiveIdleOrErrorCycles++
+                scheduleAdaptiveWakeRestart(isNetworkError = false)
                 return
             }
 
+            consecutiveIdleOrErrorCycles = 0
             playActivationChime()
             if (wake.inlineCommand.isNotBlank()) {
                 executeBackgroundCommand(wake.inlineCommand)
@@ -377,6 +421,7 @@ class VoiceAssistantForegroundService : Service() {
                 startRecognizerCycle(targetPhase = ListenPhase.COMMAND_CAPTURE)
             }
         } else {
+            consecutiveIdleOrErrorCycles = 0
             // Command capture phase — strip optional repeated wake phrase if user repeated it
             val wake = WakeWordDetector.detect(transcript, currentSettings.resolvedCallsign)
             val finalCommand = if (wake.triggered && wake.inlineCommand.isNotBlank()) {
@@ -401,6 +446,22 @@ class VoiceAssistantForegroundService : Service() {
             val brandName = settings.resolvedBrandName
             val creatorName = settings.resolvedCreatorName
 
+            // Fast-path: execute safe single-step local commands immediately (<100ms, saves battery & latency)
+            val fastLocal = runCatching {
+                deviceControlRepository.tryExecuteSafeLocalFastPath(commandText, callsign)
+            }.getOrNull()
+            if (fastLocal != null) {
+                val quickReply = when (fastLocal) {
+                    is DeviceExecutionResult.Executed -> listOfNotNull(fastLocal.message, fastLocal.detail).joinToString(" ")
+                    is DeviceExecutionResult.PermissionRequired -> fastLocal.rationale
+                    is DeviceExecutionResult.NeedsConfirmation -> fastLocal.description
+                    is DeviceExecutionResult.Unsupported -> fastLocal.explanation
+                    is DeviceExecutionResult.Failed -> fastLocal.message
+                }
+                speakAndResumeWakeLoop(quickReply.ifBlank { "Done." }, offerFollowUp = true)
+                return@launch
+            }
+
             val config = AiRequestConfig(
                 modelId = UserPreferences.DEFAULT_GEMINI_MODEL,
                 assistantName = callsign,
@@ -410,7 +471,7 @@ class VoiceAssistantForegroundService : Service() {
                 responseStyle = "concise",
                 customSystemPrompt = settings.effectiveSystemPersonaPrompt(),
                 memoryEnabled = false,
-                timeoutMs = 30_000L,
+                timeoutMs = 20_000L,
                 enableDeviceTools = true,
                 isVoiceMode = true
             )
@@ -419,7 +480,8 @@ class VoiceAssistantForegroundService : Service() {
             try {
                 aiOrchestrator.streamReply(
                     prompt = commandText,
-                    config = config
+                    config = config,
+                    maxRetries = 1
                 ).collect { event ->
                     when (event) {
                         is AiStreamEvent.Chunk -> finalReply = event.accumulatedText
@@ -447,12 +509,16 @@ class VoiceAssistantForegroundService : Service() {
 
             val spokenResponse = finalReply.trim()
                 .ifBlank { "Done." }
-            speakAndResumeWakeLoop(spokenResponse)
+            speakAndResumeWakeLoop(spokenResponse, offerFollowUp = true)
         }
     }
 
-    private fun speakAndResumeWakeLoop(responseText: String) {
+    private fun speakAndResumeWakeLoop(responseText: String, offerFollowUp: Boolean = false) {
         if (isDestroyed) return
+        if (!VoiceSessionCoordinator.canBackgroundServiceUseMic()) {
+            phase = ListenPhase.IDLE
+            return
+        }
         phase = ListenPhase.SPEAKING
         _activeStatus.value = "Speaking response..."
         updateOngoingNotification("${currentSettings.resolvedCallsign} is speaking…")
@@ -469,17 +535,36 @@ class VoiceAssistantForegroundService : Service() {
             },
             onComplete = {
                 phase = ListenPhase.IDLE
+                VoiceSessionCoordinator.releaseBackgroundService()
                 if (!isDestroyed && !isPausedForForegroundApp) {
-                    scheduleWakeRestart(delayMs = 550L)
+                    // Offer one immediate continuous follow-up window before dropping back to battery-friendly wake-word mode
+                    pendingFollowUpWindow = offerFollowUp
+                    scheduleWakeRestart(delayMs = if (offerFollowUp) 380L else 600L)
                 }
             },
             onError = {
                 phase = ListenPhase.IDLE
+                VoiceSessionCoordinator.releaseBackgroundService()
                 if (!isDestroyed && !isPausedForForegroundApp) {
-                    scheduleWakeRestart(delayMs = 800L)
+                    pendingFollowUpWindow = false
+                    consecutiveIdleOrErrorCycles++
+                    scheduleAdaptiveWakeRestart(isNetworkError = false)
                 }
             }
         )
+    }
+
+    private fun scheduleAdaptiveWakeRestart(isNetworkError: Boolean) {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val isInteractive = try { pm?.isInteractive ?: true } catch (_: Exception) { true }
+        val isPowerSave = try { pm?.isPowerSaveMode ?: false } catch (_: Exception) { false }
+        val delayMs = VoiceLoopBackoffPolicy.backgroundRestartDelayMs(
+            consecutiveIdleOrErrorCycles = consecutiveIdleOrErrorCycles,
+            isScreenInteractive = isInteractive,
+            isPowerSaveMode = isPowerSave,
+            isNetworkError = isNetworkError
+        )
+        scheduleWakeRestart(delayMs)
     }
 
     private fun playActivationChime() {
@@ -550,6 +635,7 @@ class VoiceAssistantForegroundService : Service() {
     private fun buildNotification(subtitle: String): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(MainActivity.EXTRA_OPEN_ROUTE, com.example.ui.navigation.NovaRoutes.VOICE)
         }
         val openPending = PendingIntent.getActivity(
             this,
@@ -621,6 +707,7 @@ class VoiceAssistantForegroundService : Service() {
         isDestroyed = true
         _isRunning.value = false
         _activeStatus.value = "Inactive"
+        VoiceSessionCoordinator.releaseBackgroundService()
         mainHandler.removeCallbacksAndMessages(null)
         settingsObserverJob?.cancel()
         activeCommandJob?.cancel()

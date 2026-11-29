@@ -60,7 +60,6 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,6 +76,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.core.preferences.VisualCoreMode
@@ -130,16 +132,34 @@ fun VoiceScreen(
     val selectedLang = prefs?.preferredLanguage ?: UserPreferences.LANG_ENGLISH
     var fallbackPrompt by remember { mutableStateOf("") }
 
-    // Prevent foreground Voice tab and background wake-word service from competing for the microphone
-    LaunchedEffect(orbState) {
-        if (orbState == OrbState.LISTENING) {
-            VoiceAssistantForegroundService.pauseForForegroundMic(context)
-        } else if (orbState == OrbState.IDLE || orbState == OrbState.ERROR) {
-            VoiceAssistantForegroundService.resumeAfterForegroundMic(context)
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Lifecycle-aware mic ownership & automatic continuous conversation resume/recovery:
+    // - Keeps background wake-word service paused for the entire time VoiceScreen is in foreground
+    //   so foreground continuous listening never races with the background service on IDLE gaps.
+    // - Releases mic cleanly on ON_STOP (saving live state & auto-return) and resumes automatically on ON_RESUME.
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    VoiceAssistantForegroundService.pauseForForegroundMic(context)
+                    viewModel.onVoiceScreenResumed()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    viewModel.onVoiceScreenBackgrounded(leavingApp = true)
+                    VoiceAssistantForegroundService.resumeAfterForegroundMic(context)
+                }
+                else -> Unit
+            }
         }
-    }
-    DisposableEffect(Unit) {
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            VoiceAssistantForegroundService.pauseForForegroundMic(context)
+            viewModel.onVoiceScreenResumed()
+        }
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.onVoiceScreenBackgrounded(leavingApp = false)
             VoiceAssistantForegroundService.resumeAfterForegroundMic(context)
         }
     }

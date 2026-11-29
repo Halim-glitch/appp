@@ -44,9 +44,9 @@ class VoiceCommandParser(
         return null
     }
 
-    fun parseLocally(rawInput: String): StructuredDeviceCommand? {
+    fun parseLocally(rawInput: String, callsign: String = "Nova"): StructuredDeviceCommand? {
         val trimmed = rawInput.trim()
-        val normalized = stripWakePhrase(trimmed).lowercase()
+        val normalized = stripWakePhrase(trimmed, callsign).lowercase()
         if (normalized.isEmpty()) return null
 
         // --- LOCK & WAKE SCREEN ---
@@ -166,7 +166,7 @@ class VoiceCommandParser(
             }
         }
 
-        // --- DISPLAY & BRIGHTNESS ---
+        // --- DISPLAY & BRIGHTNESS (Safe: execute directly, only ask for WRITE_SETTINGS permission if missing) ---
         if (normalized.contains("brightness")) {
             val number = extractPercentNumber(normalized)
             return when {
@@ -175,21 +175,21 @@ class VoiceCommandParser(
                     action = DeviceActionType.SET_BRIGHTNESS,
                     target = "brightness",
                     value = number,
-                    requiresConfirmation = true
+                    requiresConfirmation = false
                 )
                 Regex("\\b(max|maximum|full|high)\\b").containsMatchIn(normalized) -> StructuredDeviceCommand(
                     rawCommand = trimmed,
                     action = DeviceActionType.SET_BRIGHTNESS,
                     target = "brightness",
                     value = 100,
-                    requiresConfirmation = true
+                    requiresConfirmation = false
                 )
                 Regex("\\b(low|dim|min|minimum)\\b").containsMatchIn(normalized) -> StructuredDeviceCommand(
                     rawCommand = trimmed,
                     action = DeviceActionType.SET_BRIGHTNESS,
                     target = "brightness",
                     value = 25,
-                    requiresConfirmation = true
+                    requiresConfirmation = false
                 )
                 Regex("\\b(what|tell|check|current|read|show|kitna)\\b").containsMatchIn(normalized) -> StructuredDeviceCommand(
                     rawCommand = trimmed,
@@ -204,7 +204,7 @@ class VoiceCommandParser(
             }
         }
 
-        // --- AUDIO & MEDIA VOLUME ---
+        // --- AUDIO & MEDIA VOLUME (Safe: execute directly) ---
         if (normalized.contains("volume") || normalized.contains("sound level")) {
             val number = extractPercentNumber(normalized)
             return when {
@@ -228,7 +228,7 @@ class VoiceCommandParser(
                     rawCommand = trimmed,
                     action = DeviceActionType.ADJUST_VOLUME,
                     target = "mute",
-                    requiresConfirmation = true
+                    requiresConfirmation = false
                 )
                 else -> StructuredDeviceCommand(
                     rawCommand = trimmed,
@@ -313,7 +313,7 @@ class VoiceCommandParser(
                 rawCommand = trimmed,
                 action = DeviceActionType.OPEN_DIALER,
                 target = "dialer",
-                requiresConfirmation = true
+                requiresConfirmation = false
             )
         }
         if (Regex("\\b(open|launch)\\s+(the\\s+)?(messages|messaging|sms|text messages)\\b").containsMatchIn(normalized)) {
@@ -321,7 +321,7 @@ class VoiceCommandParser(
                 rawCommand = trimmed,
                 action = DeviceActionType.OPEN_MESSAGING,
                 target = "messaging",
-                requiresConfirmation = true
+                requiresConfirmation = false
             )
         }
 
@@ -423,9 +423,53 @@ class VoiceCommandParser(
         }
     }
 
-    private fun stripWakePhrase(input: String): String {
+    /**
+     * Returns true ONLY when [command] is a clean, unambiguous, safe single-step local action
+     * that can execute instantly on-device without waiting for a cloud LLM round-trip.
+     * Multi-step instructions (e.g., "open YouTube and play AI news", "message Rahul") always
+     * return false so they route to Gemini's full 31-tool agent.
+     */
+    fun isSafeSingleStepFastPath(rawInput: String, command: StructuredDeviceCommand): Boolean {
+        if (command.requiresConfirmation) return false
+        val lower = rawInput.lowercase()
+        val multiStepMarkers = listOf(
+            " and ", " aur ", " then ", " phir ", " after ", " message ", " send ",
+            " bhejo", " call ", " play ", " search ", " subscribe", " share ", " photo", " screen"
+        )
+        if (multiStepMarkers.any { lower.contains(it) }) return false
+
+        return when (command.action) {
+            DeviceActionType.TOGGLE_FLASHLIGHT,
+            DeviceActionType.SET_BRIGHTNESS,
+            DeviceActionType.GET_BRIGHTNESS,
+            DeviceActionType.ADJUST_VOLUME,
+            DeviceActionType.SET_VOLUME,
+            DeviceActionType.ADJUST_RING_VOLUME,
+            DeviceActionType.SET_RING_VOLUME,
+            DeviceActionType.MEDIA_CONTROL,
+            DeviceActionType.GET_BATTERY_STATUS,
+            DeviceActionType.GET_DATE_TIME,
+            DeviceActionType.GET_DEVICE_INFO,
+            DeviceActionType.GET_STORAGE_INFO,
+            DeviceActionType.OPEN_CAMERA,
+            DeviceActionType.OPEN_SETTINGS,
+            DeviceActionType.OPEN_DIALER,
+            DeviceActionType.OPEN_MESSAGING,
+            DeviceActionType.OPEN_APP,
+            DeviceActionType.LOCK_SCREEN,
+            DeviceActionType.WAKE_SCREEN -> true
+            else -> false
+        }
+    }
+
+    private fun stripWakePhrase(input: String, callsign: String = "Nova"): String {
+        val escapedCallsign = Regex.escape(callsign.trim().ifBlank { "Nova" })
+        val wakeRegex = Regex(
+            "^(?:(?:hey|ok|okay|hi|hello)\\s+(?:$escapedCallsign|nova)|$escapedCallsign|nova)[,\\s:]+",
+            RegexOption.IGNORE_CASE
+        )
         return input
-            .replace(Regex("^(hey\\s+nova|ok\\s+nova|okay\\s+nova|hi\\s+nova|nova)[,\\s:]+", RegexOption.IGNORE_CASE), "")
+            .replace(wakeRegex, "")
             .replace(Regex("^(please|can you|could you|kindly)\\s+", RegexOption.IGNORE_CASE), "")
             .trim()
             .trimEnd('.', '?', '!')

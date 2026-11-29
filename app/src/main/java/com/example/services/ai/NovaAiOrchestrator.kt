@@ -83,8 +83,15 @@ class NovaAiOrchestrator(
             }
         }
 
+        val effectiveTimeoutMs = if (config.isVoiceMode) {
+            config.timeoutMs.coerceIn(15_000L, 35_000L)
+        } else {
+            config.timeoutMs.coerceAtLeast(45_000L)
+        }
+        val effectiveMaxRetries = if (config.isVoiceMode) minOf(maxRetries, 1) else maxRetries
+
         val stableConfig = config.copy(
-            timeoutMs = config.timeoutMs.coerceAtLeast(45_000L),
+            timeoutMs = effectiveTimeoutMs,
             attachedScreenJpegBase64 = attachedBase64
         )
         val useDirectUserKeys = userKeyRepository != null &&
@@ -108,9 +115,9 @@ class NovaAiOrchestrator(
                 val retryable = e.kind == AiErrorKind.TIMEOUT ||
                     e.kind == AiErrorKind.NETWORK_DISCONNECTED ||
                     e.kind == AiErrorKind.UNKNOWN
-                if (retryable && attempt < maxRetries) {
+                if (retryable && attempt < effectiveMaxRetries) {
                     attempt++
-                    delay(650L * attempt)
+                    delay(500L * attempt)
                 } else {
                     throw e
                 }
