@@ -144,7 +144,7 @@ data class LocalVaultSettings(
  * - Vault file is excluded from Android Auto Backup and device transfer.
  * - Keys are never synced to Firebase Firestore or logged to Logcat.
  */
-class UserApiKeySecureVault(
+open class UserApiKeySecureVault(
     private val persistence: KeyVaultPersistence,
     private val cipher: VaultCipher = AndroidKeystoreAesGcmCipher()
 ) {
@@ -177,7 +177,7 @@ class UserApiKeySecureVault(
     }
 
     @Synchronized
-    fun saveRecords(records: List<ManagedUserGeminiKey>) {
+    open fun saveRecords(records: List<ManagedUserGeminiKey>) {
         val array = JSONArray()
         for (record in records) {
             val obj = JSONObject().apply {
@@ -207,7 +207,7 @@ class UserApiKeySecureVault(
     }
 
     @Synchronized
-    fun loadRecords(): List<ManagedUserGeminiKey> {
+    open fun loadRecords(): List<ManagedUserGeminiKey> {
         val rawJson = persistence.readString(KEY_METADATA_JSON) ?: return emptyList()
         return try {
             val array = JSONArray(rawJson)
@@ -247,7 +247,7 @@ class UserApiKeySecureVault(
     }
 
     @Synchronized
-    fun saveSettings(settings: LocalVaultSettings) {
+    open fun saveSettings(settings: LocalVaultSettings) {
         val obj = JSONObject().apply {
             put("useUserKeysWhenAvailable", settings.useUserKeysWhenAvailable)
             put("selectedDirectModel", settings.selectedDirectModel)
@@ -263,7 +263,7 @@ class UserApiKeySecureVault(
     }
 
     @Synchronized
-    fun loadSettings(): LocalVaultSettings {
+    open fun loadSettings(): LocalVaultSettings {
         val raw = persistence.readString(KEY_SETTINGS_JSON) ?: return LocalVaultSettings()
         return try {
             val obj = JSONObject(raw)

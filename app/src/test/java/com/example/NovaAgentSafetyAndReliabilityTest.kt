@@ -176,6 +176,24 @@ class NovaAgentSafetyAndReliabilityTest {
         assertTrue(ambiguousPick is ClickSelectionOutcome.Ambiguous)
         assertEquals(2, (ambiguousPick as ClickSelectionOutcome.Ambiguous).candidates.size)
 
+        // Explicit 0-based occurrenceIndex resolves ambiguous duplicates cleanly
+        val disambiguated = AccessibilityMatchSelector.selectTarget(
+            query = "AI News",
+            candidates = candidates,
+            foregroundPackage = "com.google.android.youtube",
+            explicitOccurrenceIndex = 1
+        )
+        assertTrue(disambiguated is ClickSelectionOutcome.Selected)
+        assertEquals("fg_dup_2", (disambiguated as ClickSelectionOutcome.Selected).candidate.payload)
+
+        // Blank query is rejected cleanly
+        val blankPick = AccessibilityMatchSelector.selectTarget(
+            query = "   ",
+            candidates = candidates,
+            foregroundPackage = "com.google.android.youtube"
+        )
+        assertTrue(blankPick is ClickSelectionOutcome.NotFound)
+
         // Sensitive buttons (Send, Pay Now) require explicit confirmation
         val sendBlocked = AccessibilityMatchSelector.selectTarget(
             query = "Send",
@@ -268,6 +286,10 @@ class NovaAgentSafetyAndReliabilityTest {
         val redactedCard = ScreenPrivacyGuard.redactSensitiveText("Card 4111 1111 1111 1111 expires 12/29")
         assertFalse(redactedCard.contains("4111"))
         assertTrue(redactedCard.contains("[CARD_REDACTED]"))
+
+        // Ordinary text without sensitive markers stays intact
+        val ordinary = "Meeting at 2026 room 405 with Rahul"
+        assertEquals(ordinary, ScreenPrivacyGuard.redactSensitiveText(ordinary))
     }
 
     // 13. Duplicate action prevention (Idempotency guard)
@@ -301,7 +323,7 @@ class NovaAgentSafetyAndReliabilityTest {
             override fun encrypt(plaintext: String): String = "enc:$plaintext"
             override fun decrypt(encodedCiphertext: String): String = encodedCiphertext.removePrefix("enc:")
         }
-        val vault = UserApiKeySecureVault(persistence = memPersistence, cipher = fakeCipher)
+        val vault = InMemoryTestVault(persistence = memPersistence, cipher = fakeCipher)
 
         val callCounter = AtomicInteger(0)
         val fakeClient = object : DirectGeminiApiClient {
@@ -323,7 +345,7 @@ class NovaAgentSafetyAndReliabilityTest {
                 config: AiRequestConfig,
                 toolExecutor: AiToolExecutor?
             ): Flow<AiStreamEvent> = flow {
-                val n = callCounter.incrementAndGet()
+                callCounter.incrementAndGet()
                 when {
                     prompt == "network_fail" -> throw DirectGeminiApiException(
                         healthStatus = GeminiKeyHealthStatus.NETWORK_ERROR,
@@ -426,5 +448,25 @@ class NovaAgentSafetyAndReliabilityTest {
         override fun remove(key: String) {
             store.remove(key)
         }
+    }
+
+    private class InMemoryTestVault(
+        persistence: KeyVaultPersistence,
+        cipher: VaultCipher
+    ) : UserApiKeySecureVault(persistence = persistence, cipher = cipher) {
+        private var storedRecords: List<com.example.services.ai.ManagedUserGeminiKey> = emptyList()
+        private var storedSettings: com.example.services.ai.LocalVaultSettings = com.example.services.ai.LocalVaultSettings()
+
+        override fun saveRecords(records: List<com.example.services.ai.ManagedUserGeminiKey>) {
+            storedRecords = records.toList()
+        }
+
+        override fun loadRecords(): List<com.example.services.ai.ManagedUserGeminiKey> = storedRecords
+
+        override fun saveSettings(settings: com.example.services.ai.LocalVaultSettings) {
+            storedSettings = settings
+        }
+
+        override fun loadSettings(): com.example.services.ai.LocalVaultSettings = storedSettings
     }
 }
