@@ -19,7 +19,8 @@ data class AiRequestConfig(
     val history: List<AiConversationTurn> = emptyList(),
     val timeoutMs: Long = 30_000L,
     val enableDeviceTools: Boolean = true,
-    val isVoiceMode: Boolean = false
+    val isVoiceMode: Boolean = false,
+    val attachedScreenJpegBase64: String? = null
 )
 
 sealed interface AiStreamEvent {

@@ -29,6 +29,7 @@ import com.example.ui.tools.SettingsActionPrompt
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -82,17 +83,31 @@ class VoiceViewModel(
     private val _upgradePromptReason = MutableStateFlow<String?>(null)
     val upgradePromptReason: StateFlow<String?> = _upgradePromptReason.asStateFlow()
 
+    /** Continuous Live Voice Mode: automatically resumes listening after speaking each reply. */
+    private val _isLiveConversationMode = MutableStateFlow(true)
+    val isLiveConversationMode: StateFlow<Boolean> = _isLiveConversationMode.asStateFlow()
+
+    /** Instant speaker mute/unmute override synced with user's voiceEnabled preference. */
+    private val _isSpeakerMuted = MutableStateFlow(false)
+    val isSpeakerMuted: StateFlow<Boolean> = _isSpeakerMuted.asStateFlow()
+
     val isRecognitionAvailable: StateFlow<Boolean> = voiceEngine.isRecognitionAvailable
     val rmsLevel: StateFlow<Float> = voiceEngine.rmsLevel
 
     private var voiceSessionId: String? = null
     private val recentVoiceTurns = mutableListOf<AiConversationTurn>()
     private var activeAiJob: Job? = null
+    private var autoResumeJob: Job? = null
+    private var activeTurnToken: Long = 0L
+    private var isLiveSessionActive: Boolean = false
+    private var consecutiveSilenceCount: Int = 0
 
     val preferencesState: StateFlow<UiState<UserPreferences>> = userRepository
         .observeUserPreferences(currentUserId)
         .map<UserPreferences?, UiState<UserPreferences>> { prefs ->
-            UiState.Success(prefs ?: UserPreferences(userId = currentUserId))
+            val resolved = prefs ?: UserPreferences(userId = currentUserId)
+            _isSpeakerMuted.value = !resolved.voiceEnabled
+            UiState.Success(resolved)
         }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
@@ -112,6 +127,9 @@ class VoiceViewModel(
     private fun currentPrefs(): UserPreferences =
         (preferencesState.value as? UiState.Success)?.data ?: UserPreferences(userId = currentUserId)
 
+    private fun isAudioOutputAllowed(prefs: UserPreferences): Boolean =
+        !_isSpeakerMuted.value && prefs.voiceEnabled
+
     fun canPromptMicrophoneAgain(): Boolean =
         deviceControlRepository.permissionManager.canPromptRuntimeAgain(PermissionManager.KEY_MICROPHONE)
 
@@ -123,9 +141,10 @@ class VoiceViewModel(
         if (granted) {
             startListening()
         } else {
+            isLiveSessionActive = false
             _orbState.value = OrbState.ERROR
             _actionError.value =
-                "Microphone permission denied. Nova will not re-prompt automatically — enable it in App Settings or use the quick prompt box below."
+                "Microphone permission denied. Enable it in App Settings or use the quick prompt box below."
             _suggestedSettingsAction.value = SettingsActionPrompt(
                 target = "app_details",
                 label = "Open App Settings",
@@ -135,13 +154,14 @@ class VoiceViewModel(
     }
 
     fun onMicAlreadyDeniedUseSettings() {
+        isLiveSessionActive = false
         _orbState.value = OrbState.ERROR
         _actionError.value =
             "Microphone access was previously declined. Open App Settings to enable it, or type a command below."
         _suggestedSettingsAction.value = SettingsActionPrompt(
             target = "app_details",
             label = "Open App Settings",
-            detail = "Enable Microphone permission for Nova AI."
+            detail = "Enable Microphone permission for your assistant."
         )
     }
 
@@ -154,49 +174,136 @@ class VoiceViewModel(
         }
     }
 
-    fun startListening() {
+    fun toggleLiveConversationMode(enabled: Boolean) {
+        _isLiveConversationMode.value = enabled
+        if (!enabled) {
+            isLiveSessionActive = false
+            autoResumeJob?.cancel()
+            autoResumeJob = null
+        }
+    }
+
+    fun toggleSpeakerMute() {
+        val nextMuted = !_isSpeakerMuted.value
+        _isSpeakerMuted.value = nextMuted
+        if (nextMuted) {
+            voiceEngine.stopSpeaking()
+            if (_orbState.value == OrbState.SPEAKING) {
+                _orbState.value = OrbState.IDLE
+            }
+        }
+        viewModelScope.launch {
+            userRepository.updatePreferences(voiceEnabled = !nextMuted)
+        }
+    }
+
+    fun replayLastResponse() {
+        val reply = _assistantReply.value.trim()
+        if (reply.isEmpty()) return
+        autoResumeJob?.cancel()
+        autoResumeJob = null
+        if (_orbState.value == OrbState.SPEAKING) {
+            voiceEngine.stopSpeaking()
+            _orbState.value = OrbState.IDLE
+            return
+        }
+        val prefs = currentPrefs()
+        val speechProfile = studioSettingsState.value.toSpeechProfile(prefs.preferredLanguage)
+        _orbState.value = OrbState.SPEAKING
+        voiceEngine.speak(
+            text = reply,
+            languagePreference = prefs.preferredLanguage,
+            speechRate = speechProfile.effectiveSpeed,
+            preferredVoiceName = speechProfile.selectedVoiceId,
+            speechPitch = speechProfile.effectivePitch,
+            onStart = { _orbState.value = OrbState.SPEAKING },
+            onComplete = {
+                if (_orbState.value == OrbState.SPEAKING) {
+                    _orbState.value = OrbState.IDLE
+                }
+            },
+            onError = { err ->
+                _orbState.value = OrbState.IDLE
+                _actionError.value = err
+            }
+        )
+    }
+
+    fun startListening(fromAutoResume: Boolean = false) {
+        autoResumeJob?.cancel()
+        autoResumeJob = null
         activeAiJob?.cancel()
         activeAiJob = null
         voiceEngine.stopSpeaking()
 
+        if (!fromAutoResume) {
+            consecutiveSilenceCount = 0
+            isLiveSessionActive = _isLiveConversationMode.value
+        }
+
+        val turnToken = ++activeTurnToken
         _actionError.value = null
         _suggestedSettingsAction.value = null
         _pendingDeviceConfirmation.value = null
-        _transcript.value = ""
+        if (!fromAutoResume) {
+            _transcript.value = ""
+        }
         _orbState.value = OrbState.LISTENING
 
         val prefs = currentPrefs()
         voiceEngine.startListening(
             languagePreference = prefs.preferredLanguage,
             onPartialResult = { partial ->
-                _transcript.value = partial
+                if (turnToken == activeTurnToken) {
+                    _transcript.value = partial
+                }
             },
             onFinalResult = { finalText ->
+                if (turnToken != activeTurnToken) return@startListening
+                consecutiveSilenceCount = 0
                 _transcript.value = finalText
-                submitVoicePrompt(finalText)
+                submitVoicePrompt(finalText, preserveLiveSession = true)
             },
             onError = { message ->
+                if (turnToken != activeTurnToken) return@startListening
+                isLiveSessionActive = false
                 _orbState.value = OrbState.ERROR
                 _actionError.value = message
             },
-            onNoSpeech = { hint ->
-                // Return calmly to IDLE instead of locking into red SIGNAL INTERRUPTED on silence
-                _orbState.value = OrbState.IDLE
-                if (hint.isNotBlank()) {
-                    _actionError.value = null
+            onNoSpeech = { _ ->
+                if (turnToken != activeTurnToken) return@startListening
+                // In Continuous Live Mode, seamlessly re-arm listening for brief pauses (up to 4 windows)
+                if (isLiveSessionActive && _isLiveConversationMode.value && consecutiveSilenceCount < MAX_AUTO_SILENCE_RETRIES) {
+                    consecutiveSilenceCount++
+                    _orbState.value = OrbState.IDLE
+                    scheduleLiveResumeListening(delayMs = 550L)
+                } else {
+                    isLiveSessionActive = false
+                    consecutiveSilenceCount = 0
+                    _orbState.value = OrbState.IDLE
                 }
             }
         )
     }
 
     fun stopListening() {
-        voiceEngine.stopListening()
+        isLiveSessionActive = false
+        consecutiveSilenceCount = 0
+        autoResumeJob?.cancel()
+        autoResumeJob = null
+        activeTurnToken++
+        voiceEngine.cancelListening()
         if (_orbState.value == OrbState.LISTENING) {
             _orbState.value = OrbState.IDLE
         }
     }
 
     fun stopSpeaking() {
+        isLiveSessionActive = false
+        consecutiveSilenceCount = 0
+        autoResumeJob?.cancel()
+        autoResumeJob = null
+        activeTurnToken++
         activeAiJob?.cancel()
         activeAiJob = null
         voiceEngine.stopSpeaking()
@@ -204,13 +311,34 @@ class VoiceViewModel(
     }
 
     fun interruptAssistantAndListen() {
-        stopSpeaking()
-        startListening()
+        autoResumeJob?.cancel()
+        autoResumeJob = null
+        activeAiJob?.cancel()
+        activeAiJob = null
+        voiceEngine.stopSpeaking()
+        startListening(fromAutoResume = false)
+    }
+
+    private fun scheduleLiveResumeListening(delayMs: Long = 450L) {
+        if (!isLiveSessionActive || !_isLiveConversationMode.value) return
+        if (!voiceEngine.hasRecordAudioPermission()) return
+        autoResumeJob?.cancel()
+        autoResumeJob = viewModelScope.launch {
+            delay(delayMs)
+            if (isLiveSessionActive &&
+                _isLiveConversationMode.value &&
+                _orbState.value == OrbState.IDLE &&
+                _pendingDeviceConfirmation.value == null
+            ) {
+                startListening(fromAutoResume = true)
+            }
+        }
     }
 
     fun confirmPendingDeviceAction() {
         val pending = _pendingDeviceConfirmation.value ?: return
         _pendingDeviceConfirmation.value = null
+        val turnToken = ++activeTurnToken
         activeAiJob = viewModelScope.launch {
             _orbState.value = OrbState.EXECUTING
             val result = deviceControlRepository.processStructuredCommand(
@@ -220,7 +348,8 @@ class VoiceViewModel(
             presentDeviceControlResult(
                 prompt = pending.command.rawCommand,
                 result = result,
-                prefs = currentPrefs()
+                prefs = currentPrefs(),
+                turnToken = turnToken
             )
         }
     }
@@ -238,27 +367,37 @@ class VoiceViewModel(
     fun openSuggestedSettings() {
         val prompt = _suggestedSettingsAction.value ?: return
         _suggestedSettingsAction.value = null
+        val turnToken = ++activeTurnToken
         viewModelScope.launch {
             _orbState.value = OrbState.EXECUTING
             val result = deviceControlRepository.openSettingsFallback(prompt.target, prompt.label)
             presentDeviceControlResult(
                 prompt = prompt.label,
                 result = result,
-                prefs = currentPrefs()
+                prefs = currentPrefs(),
+                turnToken = turnToken
             )
         }
     }
 
-    fun submitVoicePrompt(promptText: String) {
+    fun submitVoicePrompt(promptText: String, preserveLiveSession: Boolean = false) {
         val clean = promptText.trim()
         if (clean.isEmpty()) {
-            _orbState.value = OrbState.ERROR
+            _orbState.value = OrbState.IDLE
             _actionError.value = "Please speak or enter a prompt."
             return
         }
 
+        autoResumeJob?.cancel()
+        autoResumeJob = null
         activeAiJob?.cancel()
         voiceEngine.stopSpeaking()
+
+        if (!preserveLiveSession) {
+            isLiveSessionActive = false
+        }
+
+        val turnToken = ++activeTurnToken
         _actionError.value = null
         _suggestedSettingsAction.value = null
         _upgradePromptReason.value = null
@@ -270,18 +409,20 @@ class VoiceViewModel(
         activeAiJob = viewModelScope.launch {
             val prefs = currentPrefs()
             try {
-                // Ensure a Firestore voice session exists and save the user message
-                val sessionId = ensureVoiceSession(clean)
+                // Save user message to Firestore (non-blocking failure tolerance so offline/slow DB never blocks voice)
+                val sessionId = runCatching { ensureVoiceSession(clean) }.getOrNull()
                 if (sessionId != null) {
-                    chatRepository.sendUserMessage(
-                        sessionId = sessionId,
-                        content = clean,
-                        currentSessionTitle = "Voice · ${clean.take(36)}",
-                        inputSource = ChatMessage.INPUT_VOICE
-                    )
+                    runCatching {
+                        chatRepository.sendUserMessage(
+                            sessionId = sessionId,
+                            content = clean,
+                            currentSessionTitle = "Voice · ${clean.take(36)}",
+                            inputSource = ChatMessage.INPUT_VOICE
+                        )
+                    }
                 }
 
-                // Step 1: Enforce subscription quota & model access before Gemini Function Calling & streaming
+                // Check subscription access
                 val voiceAccess = subscriptionManager?.checkFeatureAccess(
                     feature = PremiumFeature.BASIC_AI_CHAT,
                     requestedModelId = prefs.preferredModel,
@@ -305,13 +446,13 @@ class VoiceViewModel(
                         is FeatureAccessDecision.DeniedFeatureDisabled -> voiceAccess.reason
                         is FeatureAccessDecision.Allowed -> ""
                     }
+                    isLiveSessionActive = false
                     _orbState.value = OrbState.ERROR
                     _actionError.value = denialText
                     _assistantReply.value = denialText
                     return@launch
                 }
 
-                // General conversational streaming response with white-label identity & voice mode
                 val studio = studioSettingsState.value
                 val config = AiRequestConfig(
                     modelId = prefs.preferredModel,
@@ -323,15 +464,17 @@ class VoiceViewModel(
                     customSystemPrompt = studio.effectiveSystemPersonaPrompt(),
                     memoryEnabled = prefs.memoryEnabled,
                     history = if (prefs.memoryEnabled) recentVoiceTurns.toList() else emptyList(),
-                    timeoutMs = 30_000L,
+                    timeoutMs = 60_000L,
                     isVoiceMode = true
                 )
 
                 var finalReply = ""
                 aiOrchestrator.streamReply(prompt = clean, config = config).collect { event ->
+                    if (turnToken != activeTurnToken) return@collect
                     when (event) {
                         is AiStreamEvent.Chunk -> {
                             _assistantReply.value = event.accumulatedText
+                            finalReply = event.accumulatedText
                         }
 
                         is AiStreamEvent.Completed -> {
@@ -341,12 +484,16 @@ class VoiceViewModel(
                     }
                 }
 
+                if (turnToken != activeTurnToken) return@launch
+
                 if (finalReply.isNotBlank()) {
-                    subscriptionManager?.recordAiInteraction(
-                        modelId = prefs.preferredModel,
-                        isVoice = true,
-                        charCount = clean.length + finalReply.length
-                    )
+                    runCatching {
+                        subscriptionManager?.recordAiInteraction(
+                            modelId = prefs.preferredModel,
+                            isVoice = true,
+                            charCount = clean.length + finalReply.length
+                        )
+                    }
                     if (prefs.memoryEnabled) {
                         recentVoiceTurns.add(AiConversationTurn("user", clean))
                         recentVoiceTurns.add(AiConversationTurn("model", finalReply))
@@ -357,17 +504,28 @@ class VoiceViewModel(
                     }
 
                     if (sessionId != null) {
-                        chatRepository.saveAssistantMessage(
-                            sessionId = sessionId,
-                            content = finalReply,
-                            currentSessionTitle = "Voice · ${clean.take(36)}",
-                            inputSource = ChatMessage.INPUT_VOICE
-                        )
+                        runCatching {
+                            chatRepository.saveAssistantMessage(
+                                sessionId = sessionId,
+                                content = finalReply,
+                                currentSessionTitle = "Voice · ${clean.take(36)}",
+                                inputSource = ChatMessage.INPUT_VOICE
+                            )
+                        }
                     }
 
-                    speakIfEnabled(finalReply, prefs, idleStateAfter = OrbState.IDLE)
+                    speakIfEnabled(
+                        text = finalReply,
+                        prefs = prefs,
+                        idleStateAfter = OrbState.IDLE,
+                        turnToken = turnToken,
+                        resumeLiveAfter = isLiveSessionActive && _isLiveConversationMode.value
+                    )
                 } else {
                     _orbState.value = OrbState.IDLE
+                    if (isLiveSessionActive && _isLiveConversationMode.value) {
+                        scheduleLiveResumeListening(delayMs = 600L)
+                    }
                 }
             } catch (e: CancellationException) {
                 if (_orbState.value == OrbState.THINKING) {
@@ -375,7 +533,8 @@ class VoiceViewModel(
                 }
                 throw e
             } catch (e: AiServiceException) {
-                // Offline fallback: if network is unavailable, still try local on-device command execution
+                if (turnToken != activeTurnToken) return@launch
+                // Offline fallback: still execute local device commands when disconnected
                 if (e.kind == AiErrorKind.NETWORK_DISCONNECTED) {
                     val offlineResult = deviceControlRepository.processNaturalLanguageCommand(
                         input = clean,
@@ -386,20 +545,39 @@ class VoiceViewModel(
                             prompt = clean,
                             result = offlineResult,
                             prefs = prefs,
-                            existingSessionId = voiceSessionId
+                            existingSessionId = voiceSessionId,
+                            turnToken = turnToken
                         )
                         return@launch
                     }
                 }
-                _orbState.value = OrbState.IDLE
-                _actionError.value = e.message
+                val errMsg = e.message.ifBlank { "I hit a snag processing that. Please try again." }
+                _actionError.value = errMsg
+                _assistantReply.value = errMsg
+                speakIfEnabled(
+                    text = errMsg,
+                    prefs = prefs,
+                    idleStateAfter = OrbState.IDLE,
+                    turnToken = turnToken,
+                    resumeLiveAfter = false
+                )
             } catch (e: Exception) {
+                if (turnToken != activeTurnToken) return@launch
                 Log.e(TAG, "Voice AI generation error", e)
-                _orbState.value = OrbState.IDLE
-                _actionError.value = e.localizedMessage ?: "Voice assistant failed to respond."
+                val errMsg = e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "I could not complete that request right now. Please try again."
+                _actionError.value = errMsg
+                _assistantReply.value = errMsg
+                speakIfEnabled(
+                    text = errMsg,
+                    prefs = prefs,
+                    idleStateAfter = OrbState.IDLE,
+                    turnToken = turnToken,
+                    resumeLiveAfter = false
+                )
             } finally {
-                // Guarantee Voice Core never gets stuck on NEURAL SYNTHESIS (THINKING)
-                if (_orbState.value == OrbState.THINKING) {
+                // Guarantee Voice Orb NEVER gets stuck on THINKING
+                if (turnToken == activeTurnToken && _orbState.value == OrbState.THINKING) {
                     _orbState.value = OrbState.IDLE
                 }
             }
@@ -410,7 +588,8 @@ class VoiceViewModel(
         prompt: String,
         result: DeviceExecutionResult,
         prefs: UserPreferences,
-        existingSessionId: String? = voiceSessionId
+        existingSessionId: String? = voiceSessionId,
+        turnToken: Long = activeTurnToken
     ) {
         val spokenMessage: String
         val postSpeakState: OrbState
@@ -440,7 +619,7 @@ class VoiceViewModel(
                     )
                 }
                 spokenMessage = result.rationale
-                postSpeakState = OrbState.ERROR
+                postSpeakState = OrbState.IDLE
             }
 
             is DeviceExecutionResult.Unsupported -> {
@@ -454,7 +633,7 @@ class VoiceViewModel(
                     )
                 }
                 spokenMessage = result.explanation
-                postSpeakState = OrbState.ERROR
+                postSpeakState = OrbState.IDLE
             }
 
             is DeviceExecutionResult.Failed -> {
@@ -468,28 +647,39 @@ class VoiceViewModel(
                     )
                 }
                 spokenMessage = result.message
-                postSpeakState = OrbState.ERROR
+                postSpeakState = OrbState.IDLE
             }
         }
 
         _assistantReply.value = spokenMessage
         if (existingSessionId != null && spokenMessage.isNotBlank()) {
-            chatRepository.saveAssistantMessage(
-                sessionId = existingSessionId,
-                content = spokenMessage,
-                currentSessionTitle = "Voice · ${prompt.take(36)}",
-                inputSource = ChatMessage.INPUT_VOICE
-            )
+            runCatching {
+                chatRepository.saveAssistantMessage(
+                    sessionId = existingSessionId,
+                    content = spokenMessage,
+                    currentSessionTitle = "Voice · ${prompt.take(36)}",
+                    inputSource = ChatMessage.INPUT_VOICE
+                )
+            }
         }
-        speakIfEnabled(spokenMessage, prefs, idleStateAfter = postSpeakState)
+        speakIfEnabled(
+            text = spokenMessage,
+            prefs = prefs,
+            idleStateAfter = postSpeakState,
+            turnToken = turnToken,
+            resumeLiveAfter = isLiveSessionActive && _isLiveConversationMode.value && postSpeakState == OrbState.IDLE
+        )
     }
 
     private fun speakIfEnabled(
         text: String,
         prefs: UserPreferences,
-        idleStateAfter: OrbState
+        idleStateAfter: OrbState,
+        turnToken: Long,
+        resumeLiveAfter: Boolean
     ) {
-        if (prefs.voiceEnabled) {
+        if (turnToken != activeTurnToken) return
+        if (isAudioOutputAllowed(prefs) && text.isNotBlank()) {
             _orbState.value = OrbState.SPEAKING
             val speechProfile = studioSettingsState.value.toSpeechProfile(prefs.preferredLanguage)
             voiceEngine.speak(
@@ -498,19 +688,32 @@ class VoiceViewModel(
                 speechRate = speechProfile.effectiveSpeed,
                 preferredVoiceName = speechProfile.selectedVoiceId,
                 speechPitch = speechProfile.effectivePitch,
-                onStart = { _orbState.value = OrbState.SPEAKING },
+                onStart = {
+                    if (turnToken == activeTurnToken) {
+                        _orbState.value = OrbState.SPEAKING
+                    }
+                },
                 onComplete = {
-                    if (_orbState.value == OrbState.SPEAKING) {
-                        _orbState.value = idleStateAfter
+                    if (turnToken != activeTurnToken) return@speak
+                    _orbState.value = idleStateAfter
+                    if (resumeLiveAfter && idleStateAfter == OrbState.IDLE) {
+                        scheduleLiveResumeListening(delayMs = 450L)
                     }
                 },
                 onError = { err ->
+                    if (turnToken != activeTurnToken) return@speak
                     _orbState.value = idleStateAfter
                     _actionError.value = err
+                    if (resumeLiveAfter && idleStateAfter == OrbState.IDLE) {
+                        scheduleLiveResumeListening(delayMs = 700L)
+                    }
                 }
             )
         } else {
             _orbState.value = idleStateAfter
+            if (resumeLiveAfter && idleStateAfter == OrbState.IDLE) {
+                scheduleLiveResumeListening(delayMs = 700L)
+            }
         }
     }
 
@@ -530,6 +733,7 @@ class VoiceViewModel(
     }
 
     fun toggleVoiceEnabled(enabled: Boolean) {
+        _isSpeakerMuted.value = !enabled
         if (!enabled) voiceEngine.stopSpeaking()
         viewModelScope.launch {
             _actionError.value = null
@@ -548,13 +752,16 @@ class VoiceViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        isLiveSessionActive = false
+        autoResumeJob?.cancel()
         activeAiJob?.cancel()
-        voiceEngine.stopListening()
+        voiceEngine.cancelListening()
         voiceEngine.stopSpeaking()
     }
 
     private companion object {
         const val TAG = "VoiceViewModel"
         const val STOP_TIMEOUT_MILLIS = 5000L
+        const val MAX_AUTO_SILENCE_RETRIES = 4
     }
 }

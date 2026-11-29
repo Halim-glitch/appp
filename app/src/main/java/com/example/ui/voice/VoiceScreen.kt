@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -119,6 +120,8 @@ fun VoiceScreen(
     val pendingConfirmation by viewModel.pendingDeviceConfirmation.collectAsStateWithLifecycle()
     val suggestedSettings by viewModel.suggestedSettingsAction.collectAsStateWithLifecycle()
     val studioSettings by viewModel.studioSettingsState.collectAsStateWithLifecycle()
+    val isLiveConversationMode by viewModel.isLiveConversationMode.collectAsStateWithLifecycle()
+    val isSpeakerMuted by viewModel.isSpeakerMuted.collectAsStateWithLifecycle()
     val novaColors = NovaThemeDefaults.colors
 
     val activeCallsign = studioSettings.resolvedCallsign
@@ -209,14 +212,39 @@ fun VoiceScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = "${studioSettings.resolvedBrandName} Voice",
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Spacer(modifier = Modifier.size(48.dp))
+                        Text(
+                            text = "${studioSettings.resolvedBrandName} Voice",
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { viewModel.toggleSpeakerMute() },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("voice_speaker_toggle_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isSpeakerMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                contentDescription = if (isSpeakerMuted) "Unmute assistant voice" else "Mute assistant voice",
+                                tint = if (isSpeakerMuted) MaterialTheme.colorScheme.error else novaColors.neonCyan
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Tap the orb or say \"Hey $activeCallsign\" for live voice & Android control",
+                        text = if (isLiveConversationMode) {
+                            "Live Voice Mode ON · Tap orb or say \"Hey $activeCallsign\" for continuous conversation"
+                        } else {
+                            "Tap the orb or say \"Hey $activeCallsign\" for live voice & Android control"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
@@ -393,7 +421,35 @@ fun VoiceScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        NovaStatusPill(label = statusText, dotColor = statusColor)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            NovaStatusPill(label = statusText, dotColor = statusColor)
+                            FilterChip(
+                                selected = isLiveConversationMode,
+                                onClick = { viewModel.toggleLiveConversationMode(!isLiveConversationMode) },
+                                label = {
+                                    Text(
+                                        text = if (isLiveConversationMode) "LIVE LOOP ON" else "SINGLE TURN",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                shape = CircleShape,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = novaColors.statusOnline.copy(alpha = 0.20f),
+                                    selectedLabelColor = novaColors.statusOnline,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = isLiveConversationMode,
+                                    borderColor = novaColors.glassBorderSubtle,
+                                    selectedBorderColor = novaColors.statusOnline.copy(alpha = 0.65f)
+                                ),
+                                modifier = Modifier.testTag("voice_live_mode_chip")
+                            )
+                        }
 
                         Spacer(modifier = Modifier.height(12.dp))
 
@@ -594,11 +650,30 @@ fun VoiceScreen(
                             Spacer(modifier = Modifier.height(12.dp))
                         }
                         if (assistantReply.isNotBlank()) {
-                            Text(
-                                text = activeCallsign.uppercase(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = novaColors.electricLavender
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = activeCallsign.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = novaColors.electricLavender
+                                )
+                                IconButton(
+                                    onClick = { viewModel.replayLastResponse() },
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .testTag("voice_replay_audio_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (orbState == OrbState.SPEAKING) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
+                                        contentDescription = if (orbState == OrbState.SPEAKING) "Stop audio" else "Replay audio response",
+                                        tint = if (orbState == OrbState.SPEAKING) MaterialTheme.colorScheme.error else novaColors.neonCyan,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                             Spacer(modifier = Modifier.height(4.dp))
                             NovaMarkdownText(
                                 markdown = assistantReply,

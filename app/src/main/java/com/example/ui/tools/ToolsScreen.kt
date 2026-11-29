@@ -1,6 +1,9 @@
 package com.example.ui.tools
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -62,6 +65,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,6 +79,7 @@ import com.example.services.ai.ApiKeyPoolManager
 import com.example.services.ai.KeySlotStatus
 import com.example.services.ai.ManagedApiKeySlot
 import com.example.services.device.PermissionManager
+import com.example.services.device.ScreenVisionCaptureService
 import com.example.ui.components.GlassCard
 import com.example.ui.theme.NovaThemeDefaults
 
@@ -204,6 +209,13 @@ fun ToolsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val context = LocalContext.current
+    val isScreenVisionActive by ScreenVisionCaptureService.isProjectionActive.collectAsStateWithLifecycle()
+
+    LaunchedEffect(isScreenVisionActive) {
+        deviceControlViewModel.refreshDeviceState()
+    }
+
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -220,6 +232,30 @@ fun ToolsScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         deviceControlViewModel.recordPermissionGrantResult(PermissionManager.KEY_CALL_PHONE, granted)
+    }
+
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        deviceControlViewModel.recordPermissionGrantResult(PermissionManager.KEY_CONTACTS, granted)
+    }
+
+    val mediaImagesPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        deviceControlViewModel.recordPermissionGrantResult(PermissionManager.KEY_MEDIA_IMAGES, granted)
+    }
+
+    val screenVisionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            ScreenVisionCaptureService.startWithPermission(context, result.resultCode, data)
+            deviceControlViewModel.recordPermissionGrantResult(PermissionManager.KEY_SCREEN_VISION, true)
+        } else {
+            deviceControlViewModel.recordPermissionGrantResult(PermissionManager.KEY_SCREEN_VISION, false)
+        }
     }
 
     if (showClearHistoryDialog) {
@@ -459,6 +495,28 @@ fun ToolsScreen(
                                 }
                                 PermissionManager.KEY_CALL_PHONE -> {
                                     callPhonePermissionLauncher.launch(Manifest.permission.CALL_PHONE)
+                                }
+                                PermissionManager.KEY_CONTACTS -> {
+                                    contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                                }
+                                PermissionManager.KEY_MEDIA_IMAGES -> {
+                                    val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        Manifest.permission.READ_MEDIA_IMAGES
+                                    } else {
+                                        Manifest.permission.READ_EXTERNAL_STORAGE
+                                    }
+                                    mediaImagesPermissionLauncher.launch(perm)
+                                }
+                                PermissionManager.KEY_SCREEN_VISION -> {
+                                    if (ScreenVisionCaptureService.isActive()) {
+                                        ScreenVisionCaptureService.stop(context)
+                                        deviceControlViewModel.refreshDeviceState()
+                                    } else {
+                                        val projMgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                                        if (projMgr != null) {
+                                            screenVisionLauncher.launch(projMgr.createScreenCaptureIntent())
+                                        }
+                                    }
                                 }
                             }
                         },

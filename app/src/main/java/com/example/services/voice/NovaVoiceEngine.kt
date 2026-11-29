@@ -85,6 +85,9 @@ class NovaVoiceEngine(
     private var audioFocusRequest: AudioFocusRequest? = null
     private var latestPartialTranscript: String = ""
     private var activeSessionToken: Long = 0L
+    private var sttResultWatchdog: Runnable? = null
+    private var ttsCompletionWatchdog: Runnable? = null
+    private var activeSpeechToken: Long = 0L
 
     private val _isRecognitionAvailable = MutableStateFlow(
         SpeechRecognizer.isRecognitionAvailable(appContext)
@@ -414,10 +417,29 @@ class NovaVoiceEngine(
                         if (sessionToken != activeSessionToken) return
                         _isListening.value = false
                         _rmsLevel.value = 0f
+                        // Watchdog: if Android SpeechRecognizer stalls after onEndOfSpeech without calling onResults/onError
+                        cancelSttWatchdog()
+                        val watchdog = Runnable {
+                            if (sessionToken != activeSessionToken) return@Runnable
+                            activeSessionToken++
+                            _isListening.value = false
+                            _rmsLevel.value = 0f
+                            abandonAudioFocus()
+                            val recovered = latestPartialTranscript.trim()
+                            latestPartialTranscript = ""
+                            if (recovered.isNotEmpty()) {
+                                onFinalResult(recovered)
+                            } else {
+                                onNoSpeech("")
+                            }
+                        }
+                        sttResultWatchdog = watchdog
+                        mainHandler.postDelayed(watchdog, 4_500L)
                     }
 
                     override fun onError(error: Int) {
                         if (sessionToken != activeSessionToken) return
+                        cancelSttWatchdog()
                         _isListening.value = false
                         _rmsLevel.value = 0f
                         abandonAudioFocus()
@@ -471,6 +493,7 @@ class NovaVoiceEngine(
 
                     override fun onResults(results: Bundle?) {
                         if (sessionToken != activeSessionToken) return
+                        cancelSttWatchdog()
                         _isListening.value = false
                         _rmsLevel.value = 0f
                         abandonAudioFocus()
@@ -686,16 +709,34 @@ class NovaVoiceEngine(
     }
 
     private fun enqueueAndroidNeuralTtsOnMain(request: PendingSpeechRequest) {
-        if (textToSpeech == null) {
+        if (textToSpeech == null || (!isTtsReady && !isTtsInitializing)) {
             pendingSpeechRequest = request
             initTts()
+            scheduleTtsInitFallback(request)
             return
         }
         if (!isTtsReady) {
             pendingSpeechRequest = request
+            scheduleTtsInitFallback(request)
             return
         }
         speakWithAndroidNeuralTtsOnMain(request)
+    }
+
+    private fun scheduleTtsInitFallback(request: PendingSpeechRequest) {
+        cancelTtsWatchdog()
+        val speechToken = ++activeSpeechToken
+        val watchdog = Runnable {
+            if (speechToken == activeSpeechToken && pendingSpeechRequest === request && !isTtsReady) {
+                pendingSpeechRequest = null
+                _isSpeaking.value = false
+                _previewingVoiceId.value = null
+                abandonAudioFocus()
+                request.onComplete()
+            }
+        }
+        ttsCompletionWatchdog = watchdog
+        mainHandler.postDelayed(watchdog, 4_500L)
     }
 
     private fun speakWithAndroidNeuralTtsOnMain(request: PendingSpeechRequest) {
@@ -742,6 +783,31 @@ class NovaVoiceEngine(
             val baseId = UUID.randomUUID().toString()
             val finalUtteranceId = "${baseId}_seg_${segments.lastIndex}"
             activeFinalUtteranceId = finalUtteranceId
+            val speechToken = ++activeSpeechToken
+            var completionNotified = false
+
+            fun notifyCompletedOnce() {
+                if (completionNotified) return
+                completionNotified = true
+                cancelTtsWatchdog()
+                _isSpeaking.value = false
+                _previewingVoiceId.value = null
+                abandonAudioFocus()
+                request.onComplete()
+            }
+
+            // Safety watchdog so dropped Android TTS onDone callbacks never freeze the Orb on SPEAKING
+            cancelTtsWatchdog()
+            val estimatedMs = ((request.text.length * 105L) / request.speechRate.coerceAtLeast(0.75f)).toLong()
+                .coerceIn(9_000L, 60_000L)
+            val watchdog = Runnable {
+                if (speechToken == activeSpeechToken && !completionNotified) {
+                    Log.w(TAG, "TTS completion watchdog recovered speech state after ${estimatedMs}ms")
+                    notifyCompletedOnce()
+                }
+            }
+            ttsCompletionWatchdog = watchdog
+            mainHandler.postDelayed(watchdog, estimatedMs)
 
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String?) {
@@ -753,26 +819,35 @@ class NovaVoiceEngine(
 
                 override fun onDone(id: String?) {
                     if (id == activeFinalUtteranceId) {
-                        _isSpeaking.value = false
-                        _previewingVoiceId.value = null
-                        abandonAudioFocus()
-                        mainHandler.post { request.onComplete() }
+                        mainHandler.post { notifyCompletedOnce() }
                     }
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun onError(id: String?) {
-                    _isSpeaking.value = false
-                    _previewingVoiceId.value = null
-                    abandonAudioFocus()
-                    mainHandler.post { request.onError("Voice playback interrupted.") }
+                    mainHandler.post {
+                        if (!completionNotified) {
+                            completionNotified = true
+                            cancelTtsWatchdog()
+                            _isSpeaking.value = false
+                            _previewingVoiceId.value = null
+                            abandonAudioFocus()
+                            request.onError("Voice playback interrupted.")
+                        }
+                    }
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
-                    _isSpeaking.value = false
-                    _previewingVoiceId.value = null
-                    abandonAudioFocus()
-                    mainHandler.post { request.onError("Voice playback error (code $errorCode).") }
+                    mainHandler.post {
+                        if (!completionNotified) {
+                            completionNotified = true
+                            cancelTtsWatchdog()
+                            _isSpeaking.value = false
+                            _previewingVoiceId.value = null
+                            abandonAudioFocus()
+                            request.onError("Voice playback error (code $errorCode).")
+                        }
+                    }
                 }
             })
 
@@ -791,6 +866,8 @@ class NovaVoiceEngine(
                 if (result == TextToSpeech.ERROR) {
                     Log.w(TAG, "TTS speak returned ERROR on segment $index")
                     if (index == 0) {
+                        cancelTtsWatchdog()
+                        completionNotified = true
                         _isSpeaking.value = false
                         _previewingVoiceId.value = null
                         abandonAudioFocus()
@@ -809,6 +886,7 @@ class NovaVoiceEngine(
             }
         } catch (e: Exception) {
             Log.e(TAG, "TTS speak failed", e)
+            cancelTtsWatchdog()
             _isSpeaking.value = false
             _previewingVoiceId.value = null
             abandonAudioFocus()
@@ -977,7 +1055,19 @@ class NovaVoiceEngine(
         }
     }
 
+    private fun cancelSttWatchdog() {
+        sttResultWatchdog?.let { mainHandler.removeCallbacks(it) }
+        sttResultWatchdog = null
+    }
+
+    private fun cancelTtsWatchdog() {
+        ttsCompletionWatchdog?.let { mainHandler.removeCallbacks(it) }
+        ttsCompletionWatchdog = null
+    }
+
     private fun stopSpeakingInternal() {
+        activeSpeechToken++
+        cancelTtsWatchdog()
         pendingSpeechRequest = null
         activeFinalUtteranceId = null
         activeNativeSpeechJob?.cancel()

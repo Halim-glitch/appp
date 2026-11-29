@@ -181,8 +181,11 @@ private fun AuthenticatedNovaShell(
         )
     }
 
-    val deviceToolExecutor = remember(deviceControlRepository) {
-        DeviceControlToolExecutor(deviceControlRepository)
+    val deviceToolExecutor = remember(context, deviceControlRepository) {
+        DeviceControlToolExecutor(
+            repository = deviceControlRepository,
+            appContext = context.applicationContext
+        )
     }
 
     val userKeyRepository = remember(context) {

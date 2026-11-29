@@ -261,6 +261,7 @@ class DeviceControlViewModel(
         "sound" -> "Sound Settings"
         "notifications" -> "Notification Settings"
         "write_settings" -> "Modify System Settings"
+        "overlay" -> "Display Over Other Apps"
         "accessibility" -> "Accessibility Settings"
         "device_admin" -> "Device Admin Activation"
         "battery_optimization" -> "Battery Optimization Settings"

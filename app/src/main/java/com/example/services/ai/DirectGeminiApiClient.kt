@@ -361,17 +361,32 @@ class HttpsDirectGeminiApiClient(
                     }
                 )
 
-                // Execute each Android native tool and append functionResponse turn
+                // Execute each Android native tool and append functionResponse (+ optional live screen frame)
                 val responseParts = JSONArray()
+                var attachedFrameBase64: String? = null
                 for (call in roundFunctionCalls) {
                     val output = toolExecutor.executeTool(call.name, call.args)
                     executedToolMessages += output.message
+                    if (!output.attachedImageBase64Jpeg.isNullOrBlank()) {
+                        attachedFrameBase64 = output.attachedImageBase64Jpeg
+                    }
                     responseParts.put(
                         JSONObject().put(
                             "functionResponse",
                             JSONObject().apply {
                                 put("name", call.name)
                                 put("response", output.toOrgJsonObject())
+                            }
+                        )
+                    )
+                }
+                if (!attachedFrameBase64.isNullOrBlank()) {
+                    responseParts.put(
+                        JSONObject().put(
+                            "inlineData",
+                            JSONObject().apply {
+                                put("mimeType", "image/jpeg")
+                                put("data", attachedFrameBase64)
                             }
                         )
                     )
@@ -531,15 +546,30 @@ class HttpsDirectGeminiApiClient(
                         }
                     )
                     val responseParts = JSONArray()
+                    var attachedFrameBase64: String? = null
                     for (call in parsedTurn.functionCalls) {
                         val output = toolExecutor.executeTool(call.name, call.args)
                         executedToolMessages += output.message
+                        if (!output.attachedImageBase64Jpeg.isNullOrBlank()) {
+                            attachedFrameBase64 = output.attachedImageBase64Jpeg
+                        }
                         responseParts.put(
                             JSONObject().put(
                                 "functionResponse",
                                 JSONObject().apply {
                                     put("name", call.name)
                                     put("response", output.toOrgJsonObject())
+                                }
+                            )
+                        )
+                    }
+                    if (!attachedFrameBase64.isNullOrBlank()) {
+                        responseParts.put(
+                            JSONObject().put(
+                                "inlineData",
+                                JSONObject().apply {
+                                    put("mimeType", "image/jpeg")
+                                    put("data", attachedFrameBase64)
                                 }
                             )
                         )
@@ -634,10 +664,24 @@ class HttpsDirectGeminiApiClient(
             }
         }
 
+        val userParts = JSONArray()
+        if (!config.attachedScreenJpegBase64.isNullOrBlank()) {
+            userParts.put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject().apply {
+                        put("mimeType", "image/jpeg")
+                        put("data", config.attachedScreenJpegBase64)
+                    }
+                )
+            )
+        }
+        userParts.put(JSONObject().put("text", prompt))
+
         contents.put(
             JSONObject().apply {
                 put("role", "user")
-                put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                put("parts", userParts)
             }
         )
         return contents
@@ -677,7 +721,7 @@ class HttpsDirectGeminiApiClient(
 
     companion object {
         const val GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com"
-        private const val MAX_TOOL_ROUNDS = 3
+        private const val MAX_TOOL_ROUNDS = 10
 
         data class ParsedRestFunctionCall(
             val name: String,

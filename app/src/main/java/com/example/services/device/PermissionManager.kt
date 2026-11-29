@@ -12,8 +12,9 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
 /**
- * Audits real Android permission status, supplies transparent rationales before
- * requesting access, and avoids repeatedly nagging users after denial.
+ * Audits real Android permission status across all unified assistant capabilities:
+ * Accessibility Service, Screen Capture (MediaProjection) & Overlay, Contacts & Phone,
+ * Photos & Media, Modify System Settings, Device Admin, Microphone, Notifications, and Battery.
  */
 class PermissionManager(
     context: Context,
@@ -47,6 +48,22 @@ class PermissionManager(
             false
         }
     }
+
+    fun isOverlayPermissionGranted(): Boolean {
+        return try {
+            Settings.canDrawOverlays(appContext)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isScreenVisionActive(): Boolean = ScreenVisionCaptureService.isActive()
+
+    fun isContactsGranted(): Boolean =
+        ContactsLookupHelper.isContactsPermissionGranted(appContext)
+
+    fun isMediaImagesGranted(): Boolean =
+        MediaGalleryHelper.isPhotosPermissionGranted(appContext)
 
     fun isCallPhoneGranted(): Boolean =
         ContextCompat.checkSelfPermission(
@@ -105,6 +122,22 @@ class PermissionManager(
         !wasPermissionPreviouslyDenied(permissionKey)
 
     fun auditAllPermissions(): List<ManagedPermissionInfo> {
+        val accessibilityEnabled = isAccessibilityEnabled()
+        val screenVisionActive = isScreenVisionActive()
+        val overlayGranted = isOverlayPermissionGranted()
+
+        val contactsGranted = isContactsGranted()
+        val contactsDenied = !contactsGranted && wasPermissionPreviouslyDenied(KEY_CONTACTS)
+
+        val callGranted = isCallPhoneGranted()
+        val callDenied = !callGranted && wasPermissionPreviouslyDenied(KEY_CALL_PHONE)
+
+        val mediaGranted = isMediaImagesGranted()
+        val mediaDenied = !mediaGranted && wasPermissionPreviouslyDenied(KEY_MEDIA_IMAGES)
+
+        val writeGranted = isWriteSettingsGranted()
+        val deviceAdminActive = isDeviceAdminActive()
+
         val micGranted = isMicrophoneGranted()
         val micDenied = !micGranted && wasPermissionPreviouslyDenied(KEY_MICROPHONE)
 
@@ -112,52 +145,124 @@ class PermissionManager(
         val notifDenied = !notifGranted && wasPermissionPreviouslyDenied(KEY_NOTIFICATIONS)
         val notifRuntimeSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
-        val writeGranted = isWriteSettingsGranted()
-        val accessibilityEnabled = isAccessibilityEnabled()
-        val deviceAdminActive = isDeviceAdminActive()
         val batteryOptIgnored = isBatteryOptimizationIgnored()
-        val callGranted = isCallPhoneGranted()
-        val callDenied = !callGranted && wasPermissionPreviouslyDenied(KEY_CALL_PHONE)
 
         return listOf(
+            // 1. Accessibility Service (Full autonomous screen control, auto-click, typing & scrolling)
             ManagedPermissionInfo(
-                id = KEY_MICROPHONE,
-                title = "Microphone Access",
+                id = KEY_ACCESSIBILITY,
+                title = "Accessibility Service (Full Screen Control)",
+                status = if (accessibilityEnabled) {
+                    PermissionAccessStatus.GRANTED
+                } else {
+                    PermissionAccessStatus.NOT_GRANTED
+                },
+                purpose = "Powers autonomous UI control: reading visible screens, tapping buttons (WhatsApp Send, YouTube Subscribe), typing replies, scrolling Instagram Reels, screenshots, and screen lock.",
+                instructions = if (accessibilityEnabled) {
+                    "Active. Autonomous app control, screen UI reading, and biometric-safe lock are ready."
+                } else {
+                    "Tap Open Settings → Installed Apps → Assistant System Control → Turn ON."
+                },
+                canRequestRuntime = false,
+                settingsTarget = "accessibility"
+            ),
+            // 2A. Live Screen Vision (MediaProjection)
+            ManagedPermissionInfo(
+                id = KEY_SCREEN_VISION,
+                title = "Screen Capture (Live Screen Vision)",
+                status = if (screenVisionActive) {
+                    PermissionAccessStatus.GRANTED
+                } else {
+                    PermissionAccessStatus.NOT_GRANTED
+                },
+                purpose = "Captures your live screen frame on demand when you ask \"Look at my screen\", \"Read this message\", or \"Reply to this chat\".",
+                instructions = if (screenVisionActive) {
+                    "Live Screen Vision is ACTIVE. Tap Disable Vision anytime to stop screen capture."
+                } else {
+                    "Tap Grant Access to start the Android MediaProjection screen vision session."
+                },
+                canRequestRuntime = true,
+                settingsTarget = null
+            ),
+            // 2B. Overlay Permission (Display Over Other Apps)
+            ManagedPermissionInfo(
+                id = KEY_OVERLAY,
+                title = "Display Over Other Apps (Overlay)",
+                status = if (overlayGranted) {
+                    PermissionAccessStatus.GRANTED
+                } else {
+                    PermissionAccessStatus.NOT_GRANTED
+                },
+                purpose = "Allows hands-free assistant overlays and seamless switching back while operating other apps.",
+                instructions = if (overlayGranted) {
+                    "Allowed. Assistant overlay can display cleanly over other apps."
+                } else {
+                    "Tap Open Settings and toggle Allow display over other apps."
+                },
+                canRequestRuntime = false,
+                settingsTarget = "overlay"
+            ),
+            // 3A. Contacts Access
+            ManagedPermissionInfo(
+                id = KEY_CONTACTS,
+                title = "Contacts Access (Calling & WhatsApp)",
                 status = when {
-                    micGranted -> PermissionAccessStatus.GRANTED
-                    micDenied -> PermissionAccessStatus.DENIED_USE_SETTINGS
+                    contactsGranted -> PermissionAccessStatus.GRANTED
+                    contactsDenied -> PermissionAccessStatus.DENIED_USE_SETTINGS
                     else -> PermissionAccessStatus.NOT_GRANTED
                 },
-                purpose = "Captures spoken voice commands and hands-free wake words in foreground and background mode.",
-                instructions = if (micGranted) {
-                    "Active. Disable anytime in Android Settings → Apps → Permissions."
-                } else if (micDenied) {
-                    "Previously declined. Enable Microphone manually in App Settings."
+                purpose = "Resolves spoken contact names (like \"Call Mom\" or \"WhatsApp Rahul\") directly from your phone book.",
+                instructions = if (contactsGranted) {
+                    "Granted. Voice and chat commands can look up saved contacts automatically."
+                } else if (contactsDenied) {
+                    "Previously declined. Enable Contacts in Android App Settings."
                 } else {
-                    "Tap Grant Access to enable live voice and wake-word detection."
+                    "Tap Grant Access to unlock calling and WhatsApp messaging by contact name."
                 },
-                canRequestRuntime = !micGranted && !micDenied,
+                canRequestRuntime = !contactsGranted && !contactsDenied,
                 settingsTarget = "app_details"
             ),
+            // 3B. Direct Phone Calls
             ManagedPermissionInfo(
-                id = KEY_NOTIFICATIONS,
-                title = "Notifications (Background Voice Status)",
+                id = KEY_CALL_PHONE,
+                title = "Phone Call Access (Hands-Free Dialing)",
                 status = when {
-                    notifGranted -> PermissionAccessStatus.GRANTED
-                    notifDenied -> PermissionAccessStatus.DENIED_USE_SETTINGS
+                    callGranted -> PermissionAccessStatus.GRANTED
+                    callDenied -> PermissionAccessStatus.DENIED_USE_SETTINGS
                     else -> PermissionAccessStatus.NOT_GRANTED
                 },
-                purpose = "Shows a clean, low-profile ongoing indicator while Background Hands-Free Mode is active.",
-                instructions = if (notifGranted) {
-                    "Enabled. Manage notification channels in Android App Notification Settings."
-                } else if (notifDenied || !notifRuntimeSupported) {
-                    "Enable or disable manually in Android App Notification Settings."
+                purpose = "Places hands-free phone calls immediately (with optional speakerphone); if off, opens the Dialer instead.",
+                instructions = if (callGranted) {
+                    "Granted. Commands like \"Call Mom on speaker\" dial right away."
+                } else if (callDenied) {
+                    "Previously declined. Enable Phone permission in Android App Settings."
                 } else {
-                    "Recommended on Android 13+ for hands-free background listening status."
+                    "Tap Grant Access for instant hands-free phone calls."
                 },
-                canRequestRuntime = !notifGranted && !notifDenied && notifRuntimeSupported,
-                settingsTarget = "notifications"
+                canRequestRuntime = !callGranted && !callDenied,
+                settingsTarget = "app_details"
             ),
+            // 4. Storage / Photos & Media Access
+            ManagedPermissionInfo(
+                id = KEY_MEDIA_IMAGES,
+                title = "Photos & Media Access (Gallery Share)",
+                status = when {
+                    mediaGranted -> PermissionAccessStatus.GRANTED
+                    mediaDenied -> PermissionAccessStatus.DENIED_USE_SETTINGS
+                    else -> PermissionAccessStatus.NOT_GRANTED
+                },
+                purpose = "Searches photos in your Gallery by folder or date and shares selected images directly to WhatsApp, Instagram, or Telegram.",
+                instructions = if (mediaGranted) {
+                    "Granted. Say \"Find my latest photo and share it on WhatsApp\"."
+                } else if (mediaDenied) {
+                    "Previously declined. Enable Photos & Media in Android App Settings."
+                } else {
+                    "Tap Grant Access to enable Gallery photo search and hands-free sharing."
+                },
+                canRequestRuntime = !mediaGranted && !mediaDenied,
+                settingsTarget = "app_details"
+            ),
+            // 5A. Modify System Settings
             ManagedPermissionInfo(
                 id = KEY_WRITE_SETTINGS,
                 title = "Modify System Settings (Brightness)",
@@ -166,32 +271,16 @@ class PermissionManager(
                 } else {
                     PermissionAccessStatus.NOT_GRANTED
                 },
-                purpose = "Allows your assistant to adjust screen brightness directly on voice or chat command.",
+                purpose = "Allows direct screen brightness adjustment on voice or chat command.",
                 instructions = if (writeGranted) {
-                    "Allowed. Revoke anytime in Settings → Special app access → Modify system settings."
+                    "Allowed. Direct brightness control is active."
                 } else {
-                    "Open Modify System Settings and toggle Allow to unlock instant brightness control."
+                    "Tap Open Settings and toggle Allow modifying system settings."
                 },
                 canRequestRuntime = false,
                 settingsTarget = "write_settings"
             ),
-            ManagedPermissionInfo(
-                id = KEY_ACCESSIBILITY,
-                title = "Accessibility Service (Biometric-Safe Screen Lock)",
-                status = if (accessibilityEnabled) {
-                    PermissionAccessStatus.GRANTED
-                } else {
-                    PermissionAccessStatus.OPTIONAL_NOT_ENABLED
-                },
-                purpose = "Enables instant voice-triggered screen locking (keeping fingerprint/face unlock active) without reading screen content.",
-                instructions = if (accessibilityEnabled) {
-                    "Active. Saying \"Lock my phone\" locks immediately via Android Global Action."
-                } else {
-                    "Open Accessibility Settings and enable Assistant System Control for biometric-safe screen locking."
-                },
-                canRequestRuntime = false,
-                settingsTarget = "accessibility"
-            ),
+            // 5B. Device Administrator
             ManagedPermissionInfo(
                 id = KEY_DEVICE_ADMIN,
                 title = "Device Administrator (Instant Screen Lock)",
@@ -200,14 +289,53 @@ class PermissionManager(
                 } else {
                     PermissionAccessStatus.OPTIONAL_NOT_ENABLED
                 },
-                purpose = "Alternative system authority for DevicePolicyManager.lockNow() when you ask your assistant to lock your phone.",
+                purpose = "Backup hardware lock authority via DevicePolicyManager when you ask to lock your phone.",
                 instructions = if (deviceAdminActive) {
                     "Active. Device Administrator lock permission is enabled."
                 } else {
-                    "Tap Open Settings to activate Device Admin screen lock (can be deactivated anytime)."
+                    "Optional backup alongside Accessibility: tap Open Settings to activate."
                 },
                 canRequestRuntime = false,
                 settingsTarget = "device_admin"
+            ),
+            // Core Audio, Background Notifications & Battery
+            ManagedPermissionInfo(
+                id = KEY_MICROPHONE,
+                title = "Microphone Access (Live Voice & Wake Word)",
+                status = when {
+                    micGranted -> PermissionAccessStatus.GRANTED
+                    micDenied -> PermissionAccessStatus.DENIED_USE_SETTINGS
+                    else -> PermissionAccessStatus.NOT_GRANTED
+                },
+                purpose = "Captures continuous live voice conversations and background wake words.",
+                instructions = if (micGranted) {
+                    "Active. Continuous Live Voice Mode and wake-word listening are ready."
+                } else if (micDenied) {
+                    "Previously declined. Enable Microphone in Android App Settings."
+                } else {
+                    "Tap Grant Access to enable live voice conversation."
+                },
+                canRequestRuntime = !micGranted && !micDenied,
+                settingsTarget = "app_details"
+            ),
+            ManagedPermissionInfo(
+                id = KEY_NOTIFICATIONS,
+                title = "Notifications (Live Vision & Background Voice)",
+                status = when {
+                    notifGranted -> PermissionAccessStatus.GRANTED
+                    notifDenied -> PermissionAccessStatus.DENIED_USE_SETTINGS
+                    else -> PermissionAccessStatus.NOT_GRANTED
+                },
+                purpose = "Shows a clean ongoing status bar indicator while Live Screen Vision or Background Hands-Free Voice is active.",
+                instructions = if (notifGranted) {
+                    "Enabled. Manage channels in Android App Notification Settings."
+                } else if (notifDenied || !notifRuntimeSupported) {
+                    "Enable manually in Android App Notification Settings."
+                } else {
+                    "Tap Grant Access for active background voice & screen vision status."
+                },
+                canRequestRuntime = !notifGranted && !notifDenied && notifRuntimeSupported,
+                settingsTarget = "notifications"
             ),
             ManagedPermissionInfo(
                 id = KEY_BATTERY_OPTIMIZATION,
@@ -217,31 +345,14 @@ class PermissionManager(
                 } else {
                     PermissionAccessStatus.OPTIONAL_NOT_ENABLED
                 },
-                purpose = "Prevents Android OS from killing the Background Hands-Free Wake-Word service while the app is minimized.",
+                purpose = "Keeps Background Hands-Free Wake-Word and Live Screen Vision alive reliably when minimized.",
                 instructions = if (batteryOptIgnored) {
-                    "Unrestricted. Background wake-word service stays reliably alive."
+                    "Unrestricted. Background services stay reliably active."
                 } else {
-                    "Tap Open Settings to exempt the assistant from battery optimization."
+                    "Tap Open Settings to exempt your assistant from battery optimization."
                 },
                 canRequestRuntime = false,
                 settingsTarget = "battery_optimization"
-            ),
-            ManagedPermissionInfo(
-                id = KEY_CALL_PHONE,
-                title = "Direct Phone Calls (Optional)",
-                status = when {
-                    callGranted -> PermissionAccessStatus.GRANTED
-                    callDenied -> PermissionAccessStatus.DENIED_USE_SETTINGS
-                    else -> PermissionAccessStatus.OPTIONAL_NOT_ENABLED
-                },
-                purpose = "Allows voice-initiated phone calls directly; if off, the assistant safely pre-fills the Phone Dialer instead.",
-                instructions = if (callGranted) {
-                    "Allowed. Voice call commands dial immediately."
-                } else {
-                    "Optional: Grant for instant calling, or keep off to review numbers in the Dialer first."
-                },
-                canRequestRuntime = !callGranted && !callDenied,
-                settingsTarget = "app_details"
             )
         )
     }
@@ -253,6 +364,10 @@ class PermissionManager(
         const val KEY_WRITE_SETTINGS = "write_settings"
         const val KEY_USAGE_ACCESS = "usage_access"
         const val KEY_ACCESSIBILITY = "accessibility"
+        const val KEY_SCREEN_VISION = "screen_vision"
+        const val KEY_OVERLAY = "overlay"
+        const val KEY_CONTACTS = "contacts"
+        const val KEY_MEDIA_IMAGES = "media_images"
         const val KEY_DEVICE_ADMIN = "device_admin"
         const val KEY_BATTERY_OPTIMIZATION = "battery_optimization"
         const val KEY_CALL_PHONE = "call_phone"

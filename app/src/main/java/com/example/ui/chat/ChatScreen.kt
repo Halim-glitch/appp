@@ -38,6 +38,8 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -109,6 +111,8 @@ fun ChatScreen(
     val actionError by viewModel.actionError.collectAsStateWithLifecycle()
     val lastFailedPrompt by viewModel.lastFailedPrompt.collectAsStateWithLifecycle()
     val upgradePromptReason by viewModel.upgradePromptReason.collectAsStateWithLifecycle()
+    val isSpeakerMuted by viewModel.isSpeakerMuted.collectAsStateWithLifecycle()
+    val speakingMessageId by viewModel.speakingMessageId.collectAsStateWithLifecycle()
     val novaColors = NovaThemeDefaults.colors
     val clipboard = LocalClipboardManager.current
     val activeBrandName = studioSettings.resolvedBrandName
@@ -235,6 +239,17 @@ fun ChatScreen(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { viewModel.toggleSpeakerMute() },
+                        modifier = Modifier.testTag("chat_speaker_toggle_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isSpeakerMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                            contentDescription = if (isSpeakerMuted) "Unmute spoken replies" else "Mute spoken replies",
+                            tint = if (isSpeakerMuted) MaterialTheme.colorScheme.error else novaColors.neonCyan
+                        )
+                    }
+
                     IconButton(
                         onClick = {
                             showSearchBar = !showSearchBar
@@ -523,10 +538,14 @@ fun ChatScreen(
                                         message = message,
                                         assistantName = activeCallsign,
                                         isCopied = copiedMessageId == message.id,
+                                        isSpeaking = speakingMessageId == message.id,
                                         showRegenerate = index == lastAssistantIndex && !isGenerating,
                                         onCopy = {
                                             clipboard.setText(AnnotatedString(message.content))
                                             copiedMessageId = message.id
+                                        },
+                                        onReplayAudio = {
+                                            viewModel.replayMessageAudio(message.id, message.content)
                                         },
                                         onRegenerate = { viewModel.regenerateLastResponse() }
                                     )
@@ -707,8 +726,10 @@ private fun ChatMessageBubble(
     message: ChatMessage,
     assistantName: String,
     isCopied: Boolean,
+    isSpeaking: Boolean,
     showRegenerate: Boolean,
     onCopy: () -> Unit,
+    onReplayAudio: () -> Unit,
     onRegenerate: () -> Unit
 ) {
     val novaColors = NovaThemeDefaults.colors
@@ -817,6 +838,25 @@ private fun ChatMessageBubble(
                             ),
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isCopied) novaColors.statusOnline else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    TextButton(
+                        onClick = onReplayAudio,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.testTag("chat_replay_button_${message.id}")
+                    ) {
+                        Icon(
+                            imageVector = if (isSpeaking) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
+                            contentDescription = if (isSpeaking) "Stop audio playback" else "Replay message audio",
+                            tint = if (isSpeaking) MaterialTheme.colorScheme.error else novaColors.electricLavender,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (isSpeaking) "Stop" else "Listen",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSpeaking) MaterialTheme.colorScheme.error else novaColors.electricLavender
                         )
                     }
 

@@ -119,8 +119,8 @@
     <string name="device_clear_history">Clear Action History</string>
     <string name="device_clear_history_title">Clear Device Action History?</string>
     <string name="device_clear_history_body">This deletes all synced device command logs from your private Firestore history.</string>
-    <string name="permissions_dashboard_title">Privacy &amp; Permissions</string>
-    <string name="permissions_dashboard_subtitle">Nova requests permissions only when needed, explains every purpose clearly, and never uses Accessibility as a workaround.</string>
+    <string name="permissions_dashboard_title">Permissions Hub</string>
+    <string name="permissions_dashboard_subtitle">Manage Accessibility, Live Screen Vision, Overlay, Contacts, Photos, and System Controls in one place with live status badges.</string>
     <string name="tools_keypool_title">Admin Multi-Key Pool (Zero Client Secrets)</string>
     <string name="tools_keypool_subtitle">Manage Secret Manager key slot references for Cloud Functions rotation, quota failover, and cooldowns. Raw API keys are rejected and never stored on device or in Firestore.</string>
     <string name="tools_keypool_add_slot">Add Secret Slot</string>
@@ -195,8 +195,8 @@
     <string name="profile_pref_background_hands_free">Background Hands-Free Mode (Run when minimized)</string>
     <string name="profile_battery_opt_button">Disable Battery Optimization</string>
     <string name="accessibility_service_label">Assistant System Control</string>
-    <string name="accessibility_service_summary">Allows instant voice-triggered screen lock and system shortcuts without reading screen content.</string>
-    <string name="accessibility_service_description">Enables your personal voice assistant to perform user-requested global Android actions such as locking the screen. Never reads passwords or screen content.</string>
+    <string name="accessibility_service_summary">Enables hands-free screen reading, button tapping, typing, scrolling, screenshots, and biometric-safe screen lock.</string>
+    <string name="accessibility_service_description">Allows your personal voice assistant to see visible UI elements, tap buttons, type messages, scroll apps, capture screenshots, and lock your screen on command. Password fields are always hidden.</string>
     <string name="device_admin_label">Assistant Screen Lock</string>
     <string name="device_admin_description">Allows your voice assistant to lock your screen immediately when you say "Lock my phone".</string>
 </resources>

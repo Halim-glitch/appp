@@ -153,6 +153,7 @@ class DeviceActionExecutor(
                 intent to "App Notification Settings"
             }
             "write_settings" -> Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, pkgUri) to "Modify System Settings"
+            "overlay" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkgUri) to "Display Over Other Apps"
             "usage_access" -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS) to "App Usage Access Settings"
             "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS) to "Accessibility Settings"
             "device_admin" -> NovaDeviceAdminReceiver.buildActivationIntent(
@@ -534,34 +535,62 @@ class DeviceActionExecutor(
         )
     }
 
-    private fun initiatePhoneCall(rawNumber: String): DeviceExecutionResult {
-        val sanitizedDigits = rawNumber.replace(Regex("[^0-9+*#]"), "")
+    private fun initiatePhoneCall(rawTarget: String, enableSpeaker: Boolean = false): DeviceExecutionResult {
+        var resolvedName: String? = null
+        var sanitizedDigits = rawTarget.replace(Regex("[^0-9+*#]"), "")
+
+        // If target looks like a contact name (contains letters), look up via ContactsContract
+        if (sanitizedDigits.length < 3 && rawTarget.any { it.isLetter() }) {
+            val matches = ContactsLookupHelper.searchContacts(appContext, rawTarget, limit = 3)
+            val best = matches.firstOrNull()
+            if (best != null) {
+                resolvedName = best.displayName
+                sanitizedDigits = best.normalizedDigits
+            }
+        }
+
         if (sanitizedDigits.isBlank()) {
             return openDialer()
         }
         val uri = Uri.parse("tel:${Uri.encode(sanitizedDigits)}")
         val canDirectCall = permissionManager.isCallPhoneGranted()
         val intent = Intent(if (canDirectCall) Intent.ACTION_CALL else Intent.ACTION_DIAL, uri)
+        val displayLabel = resolvedName?.let { "$it ($sanitizedDigits)" } ?: sanitizedDigits
         val successMsg = if (canDirectCall) {
-            "Calling $sanitizedDigits now."
+            if (enableSpeaker) "Calling $displayLabel on speakerphone now." else "Calling $displayLabel now."
         } else {
-            "Opened the Phone Dialer ready to call $sanitizedDigits."
+            "Opened the Phone Dialer ready to call $displayLabel."
         }
         val result = launchActivitySafely(
             intent = intent,
             successMessage = successMsg,
-            failureMessage = "Could not start phone call to $sanitizedDigits.",
+            failureMessage = "Could not start phone call to $displayLabel.",
             action = DeviceActionType.MAKE_CALL
         )
+        if (result is DeviceExecutionResult.Executed && enableSpeaker) {
+            enableSpeakerphoneSafely()
+        }
         if (result is DeviceExecutionResult.Failed && canDirectCall) {
             return launchActivitySafely(
                 intent = Intent(Intent.ACTION_DIAL, uri),
-                successMessage = "Opened the Phone Dialer with $sanitizedDigits.",
+                successMessage = "Opened the Phone Dialer with $displayLabel.",
                 failureMessage = "No phone dialer app is available on this device.",
                 action = DeviceActionType.MAKE_CALL
             )
         }
         return result
+    }
+
+    @Suppress("DEPRECATION")
+    fun enableSpeakerphoneSafely() {
+        Handler(Looper.getMainLooper()).postDelayed({
+            try {
+                val audio = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@postDelayed
+                audio.mode = AudioManager.MODE_IN_COMMUNICATION
+                audio.isSpeakerphoneOn = true
+            } catch (_: Exception) {
+            }
+        }, 1200L)
     }
 
     private fun openMessaging(): DeviceExecutionResult {

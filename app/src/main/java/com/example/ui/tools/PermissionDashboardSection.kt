@@ -21,11 +21,15 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.DataUsage
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.ScreenshotMonitor
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -179,6 +183,10 @@ private fun PermissionAuditCard(
         PermissionManager.KEY_WRITE_SETTINGS -> Icons.Rounded.Brightness6
         PermissionManager.KEY_USAGE_ACCESS -> Icons.Rounded.DataUsage
         PermissionManager.KEY_ACCESSIBILITY -> Icons.Rounded.AccessibilityNew
+        PermissionManager.KEY_SCREEN_VISION -> Icons.Rounded.ScreenshotMonitor
+        PermissionManager.KEY_OVERLAY -> Icons.Rounded.Layers
+        PermissionManager.KEY_CONTACTS -> Icons.Rounded.Contacts
+        PermissionManager.KEY_MEDIA_IMAGES -> Icons.Rounded.PhotoLibrary
         PermissionManager.KEY_DEVICE_ADMIN -> Icons.Rounded.AdminPanelSettings
         PermissionManager.KEY_BATTERY_OPTIMIZATION -> Icons.Rounded.BatteryChargingFull
         PermissionManager.KEY_CALL_PHONE -> Icons.Rounded.Phone
@@ -187,7 +195,7 @@ private fun PermissionAuditCard(
 
     val (statusLabel, statusColor) = when (info.status) {
         PermissionAccessStatus.GRANTED -> "GRANTED" to novaColors.statusOnline
-        PermissionAccessStatus.NOT_GRANTED -> "NOT GRANTED" to novaColors.statusWarning
+        PermissionAccessStatus.NOT_GRANTED -> "REQUIRED" to novaColors.statusWarning
         PermissionAccessStatus.DENIED_USE_SETTINGS -> "DECLINED · USE SETTINGS" to MaterialTheme.colorScheme.error
         PermissionAccessStatus.OPTIONAL_NOT_ENABLED -> "OPTIONAL · OFF" to MaterialTheme.colorScheme.onSurfaceVariant
         PermissionAccessStatus.NOT_USED_BY_DESIGN -> "NOT USED · PLAY COMPLIANT" to novaColors.neonCyan
@@ -251,12 +259,14 @@ private fun PermissionAuditCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (info.canRequestRuntime) {
+                    val isStopVision = info.id == PermissionManager.KEY_SCREEN_VISION &&
+                        info.status == PermissionAccessStatus.GRANTED
                     Button(
                         onClick = onRequestRuntime,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = novaColors.neonCyan,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
+                            containerColor = if (isStopVision) MaterialTheme.colorScheme.error.copy(alpha = 0.20f) else novaColors.neonCyan,
+                            contentColor = if (isStopVision) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimary
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -268,7 +278,13 @@ private fun PermissionAuditCard(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Grant Access")
+                        Text(
+                            when {
+                                isStopVision -> "Stop Vision"
+                                info.id == PermissionManager.KEY_SCREEN_VISION -> "Enable Screen Vision"
+                                else -> "Grant Access"
+                            }
+                        )
                     }
                 }
 

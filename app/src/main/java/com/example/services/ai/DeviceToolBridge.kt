@@ -1,9 +1,5 @@
 package com.example.services.ai
 
-import com.example.services.device.DeviceActionType
-import com.example.services.device.DeviceControlRepository
-import com.example.services.device.DeviceExecutionResult
-import com.example.services.device.StructuredDeviceCommand
 import com.google.firebase.ai.type.FunctionDeclaration
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.Tool
@@ -19,14 +15,16 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Structured result returned by an Android native device tool via FunctionResponse.
+ * Structured result returned by an Android native device / automation tool via FunctionResponse.
+ * May optionally carry a downscaled Base64 JPEG frame captured from live Screen Vision.
  */
 data class AiToolExecutionOutput(
     val toolName: String,
     val success: Boolean,
     val status: String,
     val message: String,
-    val data: Map<String, String> = emptyMap()
+    val data: Map<String, String> = emptyMap(),
+    val attachedImageBase64Jpeg: String? = null
 ) {
     fun toKotlinxJsonObject(): JsonObject {
         val entries = linkedMapOf<String, JsonElement>(
@@ -58,11 +56,12 @@ fun interface AiToolExecutor {
 }
 
 /**
- * Single source of truth for all Android Device Control Function Calling tool declarations,
- * supplying both Firebase AI Logic SDK [Tool] declarations and direct REST API v1beta JSON schemas.
+ * Single source of truth for all 29 Android Device Control, Live Screen Vision, and
+ * Multi-Step Autonomous UI Automation Function Calling tool declarations.
  */
 object NovaDeviceTools {
 
+    // Core Hardware & System Control (17)
     const val TOOL_LOCK_SCREEN = "lock_screen"
     const val TOOL_WAKE_SCREEN = "wake_screen"
     const val TOOL_TOGGLE_FLASHLIGHT = "toggle_flashlight"
@@ -81,18 +80,41 @@ object NovaDeviceTools {
     const val TOOL_MAKE_PHONE_CALL = "make_phone_call"
     const val TOOL_SEND_WHATSAPP_MESSAGE = "send_whatsapp_message"
 
+    // Live Screen Vision, Accessibility Automation, Contacts, Gallery & Multi-App Flows (12)
+    const val TOOL_CAPTURE_SCREEN = "capture_screen"
+    const val TOOL_CLICK_TEXT = "click_text"
+    const val TOOL_INPUT_TEXT = "input_text"
+    const val TOOL_SCROLL_SCREEN = "scroll_screen"
+    const val TOOL_GO_BACK = "go_back"
+    const val TOOL_GO_HOME = "go_home"
+    const val TOOL_TAKE_SCREENSHOT = "take_screenshot"
+    const val TOOL_SEARCH_CONTACT = "search_contact"
+    const val TOOL_SEARCH_PHOTOS = "search_photos"
+    const val TOOL_SHARE_PHOTO = "share_photo"
+    const val TOOL_AUTOMATE_WHATSAPP = "automate_whatsapp_message"
+    const val TOOL_AUTOMATE_YOUTUBE = "automate_youtube"
+
     const val DEVICE_TOOLS_SYSTEM_DIRECTIVE =
-        "You have direct native Android device control tools connected right now: " +
-            "lock_screen, wake_screen, toggle_flashlight, set_brightness, get_brightness, adjust_volume (media & ring), " +
-            "toggle_wifi, toggle_bluetooth, toggle_airplane_mode, get_battery_status, get_storage_info (Storage & RAM), " +
-            "get_device_info (model, Android version, current date & time), open_app, open_camera, open_settings, " +
-            "make_phone_call, and send_whatsapp_message. " +
-            "Whenever the user asks (in English, Hindi, or Hinglish) to lock or wake/unlock the phone, turn flashlight/torch on or off, " +
-            "change or check brightness, adjust media or ring volume, toggle Wi-Fi/Bluetooth/Airplane Mode, check battery, check storage/RAM, " +
-            "tell the current time or date, open any installed app (YouTube, WhatsApp, Camera, Settings, etc.), call a number, or draft/send a WhatsApp message, " +
-            "you MUST IMMEDIATELY invoke the corresponding tool function instead of saying you don't have access to system controls. " +
-            "After receiving the tool result, confirm the real outcome naturally, warmly, and concisely in the user's language. " +
-            "Never fabricate device metrics—always rely strictly on the tool output."
+        "You have full autonomous Android phone control, live screen vision, and UI automation tools connected right now (29 tools): " +
+            "capture_screen (sees foreground app, visible text/messages, clickable buttons, input fields, and live visual screenshot), " +
+            "click_text, input_text, scroll_screen (up/down/left/right/next/previous), go_back, go_home, take_screenshot, " +
+            "search_contact, make_phone_call (supports contact_name, phone_number, and speakerphone), " +
+            "automate_whatsapp_message, send_whatsapp_message, automate_youtube (search, play video, and tap Subscribe), " +
+            "search_photos, share_photo (share gallery photos to WhatsApp/Instagram/Telegram), " +
+            "open_app, open_camera, open_settings, lock_screen, wake_screen, toggle_flashlight, set_brightness, get_brightness, " +
+            "adjust_volume (media & ring), toggle_wifi, toggle_bluetooth, toggle_airplane_mode, get_battery_status, get_storage_info, and get_device_info. " +
+            "MULTI-STEP AUTONOMOUS EXECUTION RULES: " +
+            "1. Whenever the user asks (in English, Hindi, or Hinglish) to look at the screen, read a message, reply to a chat, control hardware, call a contact, " +
+            "send a WhatsApp message, search/play/subscribe on YouTube, scroll Instagram reels, find/share a photo, or perform any multi-step task across apps, " +
+            "IMMEDIATELY chain the appropriate tool calls step by step instead of claiming you lack access! " +
+            "2. For 'Look at my screen' / 'Read this message' / 'Reply to this chat': call capture_screen first to inspect visible content; if replying, call input_text(text=..., submit=true) or click_text('Send'). " +
+            "3. For 'Call <Name> on speaker': call make_phone_call(contact_name=..., speakerphone=true) (or search_contact first if ambiguous). " +
+            "4. For 'Send WhatsApp message to <Name> saying <Text>': call automate_whatsapp_message(recipient=..., message=..., auto_send=true). " +
+            "5. For 'Open YouTube, search <Query>, play and subscribe': call automate_youtube(query=..., auto_play=true, subscribe=true), then optionally capture_screen and click_text('Subscribe') if needed. " +
+            "6. For 'Find my latest photo and share it on WhatsApp': call search_photos(query='latest') then share_photo(photo_uri=..., target_app='whatsapp'). " +
+            "7. For 'Open Instagram and scroll reels': call open_app('Instagram'), then capture_screen / click_text('Reels') / scroll_screen('down'). " +
+            "8. If a tool returns permission_required, calmly tell the user which permission to enable in Tools → Permissions (one tap). " +
+            "9. After completing the steps, confirm the real outcome naturally, warmly, and concisely in the user's language. Never fabricate device metrics or actions that failed."
 
     val ALL_TOOL_NAMES: Set<String> = setOf(
         TOOL_LOCK_SCREEN,
@@ -111,7 +133,19 @@ object NovaDeviceTools {
         TOOL_OPEN_CAMERA,
         TOOL_OPEN_SETTINGS,
         TOOL_MAKE_PHONE_CALL,
-        TOOL_SEND_WHATSAPP_MESSAGE
+        TOOL_SEND_WHATSAPP_MESSAGE,
+        TOOL_CAPTURE_SCREEN,
+        TOOL_CLICK_TEXT,
+        TOOL_INPUT_TEXT,
+        TOOL_SCROLL_SCREEN,
+        TOOL_GO_BACK,
+        TOOL_GO_HOME,
+        TOOL_TAKE_SCREENSHOT,
+        TOOL_SEARCH_CONTACT,
+        TOOL_SEARCH_PHOTOS,
+        TOOL_SHARE_PHOTO,
+        TOOL_AUTOMATE_WHATSAPP,
+        TOOL_AUTOMATE_YOUTUBE
     )
 
     private val SETTINGS_TARGETS = listOf(
@@ -125,16 +159,115 @@ object NovaDeviceTools {
         "mobile_network",
         "airplane_mode",
         "accessibility",
+        "overlay",
         "device_admin",
         "battery_optimization",
         "main"
     )
 
+    private val SCROLL_DIRECTIONS = listOf("down", "up", "left", "right", "next", "previous")
+
     /**
-     * Firebase AI Logic SDK tool declarations.
+     * Firebase AI Logic SDK tool declarations (all 29 tools).
      */
     fun firebaseAiTools(): List<Tool> {
         val declarations = listOf(
+            FunctionDeclaration(
+                name = TOOL_CAPTURE_SCREEN,
+                description = "Inspect what is currently visible on the user's Android screen: returns foreground app package, visible text/messages, clickable buttons, editable fields, and attaches a live visual screenshot when Screen Vision is active.",
+                parameters = emptyMap()
+            ),
+            FunctionDeclaration(
+                name = TOOL_CLICK_TEXT,
+                description = "Tap/click a visible button, icon, tab, video, contact, or text item on the current Android screen via Accessibility.",
+                parameters = mapOf(
+                    "target" to Schema.string(description = "Visible text, content description, or button label to tap (e.g., 'Send', 'Subscribe', 'Search', 'Reels', 'Like')."),
+                    "occurrence_index" to Schema.integer(description = "Optional 0-based index when multiple matches appear on screen.")
+                ),
+                optionalParameters = listOf("occurrence_index")
+            ),
+            FunctionDeclaration(
+                name = TOOL_INPUT_TEXT,
+                description = "Type text into the focused or specified input box on screen, and optionally press Send/Search.",
+                parameters = mapOf(
+                    "text" to Schema.string(description = "Text to enter into the input box."),
+                    "field_hint" to Schema.string(description = "Optional hint/label of the input box (e.g., 'Message', 'Search')."),
+                    "submit" to Schema.boolean(description = "True to automatically press Send/Search/Enter after typing.")
+                ),
+                optionalParameters = listOf("field_hint", "submit")
+            ),
+            FunctionDeclaration(
+                name = TOOL_SCROLL_SCREEN,
+                description = "Scroll or swipe the current Android screen (e.g., 'down' for next Instagram Reel or lower feed items, 'up' for previous).",
+                parameters = mapOf(
+                    "direction" to Schema.enumeration(
+                        values = SCROLL_DIRECTIONS,
+                        description = "Swipe direction: down, up, left, right, next, or previous."
+                    )
+                )
+            ),
+            FunctionDeclaration(
+                name = TOOL_GO_BACK,
+                description = "Press the Android Back navigation button globally.",
+                parameters = emptyMap()
+            ),
+            FunctionDeclaration(
+                name = TOOL_GO_HOME,
+                description = "Navigate to the Android Home screen globally.",
+                parameters = emptyMap()
+            ),
+            FunctionDeclaration(
+                name = TOOL_TAKE_SCREENSHOT,
+                description = "Take a native Android system screenshot of the current screen.",
+                parameters = emptyMap()
+            ),
+            FunctionDeclaration(
+                name = TOOL_SEARCH_CONTACT,
+                description = "Search the user's saved Android Contacts by name or phone number.",
+                parameters = mapOf(
+                    "query" to Schema.string(description = "Contact name or partial phone digits to search for (e.g., 'Mom', 'Rahul').")
+                )
+            ),
+            FunctionDeclaration(
+                name = TOOL_SEARCH_PHOTOS,
+                description = "Search photos in the user's Android Gallery / MediaStore by folder, filename, date, or 'latest'.",
+                parameters = mapOf(
+                    "query" to Schema.string(description = "Search keyword such as 'latest', 'Camera', 'Screenshots', 'WhatsApp', or filename."),
+                    "limit" to Schema.integer(description = "Maximum number of photo matches to return (1 to 10).")
+                ),
+                optionalParameters = listOf("query", "limit")
+            ),
+            FunctionDeclaration(
+                name = TOOL_SHARE_PHOTO,
+                description = "Share a Gallery photo (by content URI or query like 'latest') directly to WhatsApp, Instagram, Telegram, or another app.",
+                parameters = mapOf(
+                    "photo_uri" to Schema.string(description = "Exact content:// URI from search_photos (optional if query is provided)."),
+                    "query" to Schema.string(description = "Keyword such as 'latest' or folder name if photo_uri is omitted."),
+                    "target_app" to Schema.string(description = "Destination app such as 'whatsapp', 'instagram', 'telegram', or 'gmail'."),
+                    "caption" to Schema.string(description = "Optional caption or message to include with the shared photo.")
+                ),
+                optionalParameters = listOf("photo_uri", "query", "target_app", "caption")
+            ),
+            FunctionDeclaration(
+                name = TOOL_AUTOMATE_WHATSAPP,
+                description = "Autonomously resolve a contact name or phone number, open their WhatsApp chat, enter the message, and tap Send automatically via Accessibility.",
+                parameters = mapOf(
+                    "recipient" to Schema.string(description = "Contact name (e.g., 'Rahul', 'Mom') or phone number."),
+                    "message" to Schema.string(description = "Message text to type and send."),
+                    "auto_send" to Schema.boolean(description = "True (default) to automatically click Send once the chat opens.")
+                ),
+                optionalParameters = listOf("auto_send")
+            ),
+            FunctionDeclaration(
+                name = TOOL_AUTOMATE_YOUTUBE,
+                description = "Open YouTube, search for a channel or video query, optionally play the top video, and optionally tap the Subscribe button automatically.",
+                parameters = mapOf(
+                    "query" to Schema.string(description = "Video title, topic, or channel name to search on YouTube."),
+                    "auto_play" to Schema.boolean(description = "True to automatically open/play the top matching video or channel."),
+                    "subscribe" to Schema.boolean(description = "True to automatically find and tap the Subscribe button.")
+                ),
+                optionalParameters = listOf("auto_play", "subscribe")
+            ),
             FunctionDeclaration(
                 name = TOOL_LOCK_SCREEN,
                 description = "Immediately lock the Android device screen using Accessibility Global Action or Device Administrator.",
@@ -149,9 +282,7 @@ object NovaDeviceTools {
                 name = TOOL_TOGGLE_FLASHLIGHT,
                 description = "Turn the Android camera flashlight / torch on, off, or toggle it.",
                 parameters = mapOf(
-                    "enable" to Schema.boolean(
-                        description = "True to turn flashlight on, false to turn it off, or omit to toggle."
-                    )
+                    "enable" to Schema.boolean(description = "True to turn flashlight on, false to turn it off, or omit to toggle.")
                 ),
                 optionalParameters = listOf("enable")
             ),
@@ -159,9 +290,7 @@ object NovaDeviceTools {
                 name = TOOL_SET_BRIGHTNESS,
                 description = "Set the Android phone screen brightness to a specific percentage from 0 to 100.",
                 parameters = mapOf(
-                    "percent" to Schema.integer(
-                        description = "Target screen brightness percentage from 0 (dimmest) to 100 (brightest)."
-                    )
+                    "percent" to Schema.integer(description = "Target screen brightness percentage from 0 (dimmest) to 100 (brightest).")
                 )
             ),
             FunctionDeclaration(
@@ -173,17 +302,9 @@ object NovaDeviceTools {
                 name = TOOL_ADJUST_VOLUME,
                 description = "Adjust Android media or ringtone volume up, down, mute, or set it to an exact percentage from 0 to 100.",
                 parameters = mapOf(
-                    "stream" to Schema.enumeration(
-                        values = listOf("media", "ring"),
-                        description = "Audio stream to adjust: 'media' (default) or 'ring'."
-                    ),
-                    "direction" to Schema.enumeration(
-                        values = listOf("up", "down", "mute"),
-                        description = "Relative volume adjustment: 'up', 'down', or 'mute'."
-                    ),
-                    "percent" to Schema.integer(
-                        description = "Exact volume percentage from 0 to 100."
-                    )
+                    "stream" to Schema.enumeration(values = listOf("media", "ring"), description = "Audio stream: 'media' or 'ring'."),
+                    "direction" to Schema.enumeration(values = listOf("up", "down", "mute"), description = "Relative volume adjustment: 'up', 'down', or 'mute'."),
+                    "percent" to Schema.integer(description = "Exact volume percentage from 0 to 100.")
                 ),
                 optionalParameters = listOf("stream", "direction", "percent")
             ),
@@ -191,9 +312,7 @@ object NovaDeviceTools {
                 name = TOOL_TOGGLE_WIFI,
                 description = "Toggle Wi-Fi on or off by opening the official Android Wi-Fi / Internet connectivity panel.",
                 parameters = mapOf(
-                    "enable" to Schema.boolean(
-                        description = "True to turn Wi-Fi on, false to turn Wi-Fi off, or omit to toggle."
-                    )
+                    "enable" to Schema.boolean(description = "True to turn Wi-Fi on, false to turn Wi-Fi off, or omit to toggle.")
                 ),
                 optionalParameters = listOf("enable")
             ),
@@ -201,9 +320,7 @@ object NovaDeviceTools {
                 name = TOOL_TOGGLE_BLUETOOTH,
                 description = "Toggle Bluetooth on or off by opening the official Android Bluetooth settings screen.",
                 parameters = mapOf(
-                    "enable" to Schema.boolean(
-                        description = "True to turn Bluetooth on, false to turn Bluetooth off, or omit to toggle."
-                    )
+                    "enable" to Schema.boolean(description = "True to turn Bluetooth on, false to turn Bluetooth off, or omit to toggle.")
                 ),
                 optionalParameters = listOf("enable")
             ),
@@ -211,9 +328,7 @@ object NovaDeviceTools {
                 name = TOOL_TOGGLE_AIRPLANE_MODE,
                 description = "Toggle Airplane / Flight Mode by opening Android Airplane Mode settings.",
                 parameters = mapOf(
-                    "enable" to Schema.boolean(
-                        description = "True to enable Airplane Mode, false to disable, or omit to toggle."
-                    )
+                    "enable" to Schema.boolean(description = "True to enable Airplane Mode, false to disable, or omit to toggle.")
                 ),
                 optionalParameters = listOf("enable")
             ),
@@ -234,11 +349,9 @@ object NovaDeviceTools {
             ),
             FunctionDeclaration(
                 name = TOOL_OPEN_APP,
-                description = "Launch any installed Android application by name (e.g., YouTube, WhatsApp, Instagram, Telegram, Chrome, Maps, Spotify, Gmail, Clock, Calculator, Camera, Settings).",
+                description = "Launch any installed Android application by name (YouTube, WhatsApp, Instagram, Telegram, Gallery, Photos, Chrome, Maps, Spotify, Gmail, Camera, Settings, etc.).",
                 parameters = mapOf(
-                    "app_name" to Schema.string(
-                        description = "Human-readable name of the Android app to open."
-                    )
+                    "app_name" to Schema.string(description = "Human-readable name of the Android app to open.")
                 )
             ),
             FunctionDeclaration(
@@ -248,34 +361,27 @@ object NovaDeviceTools {
             ),
             FunctionDeclaration(
                 name = TOOL_OPEN_SETTINGS,
-                description = "Open a specific Android system settings screen such as wifi, bluetooth, display, sound, notifications, airplane_mode, accessibility, device_admin, battery_optimization, or main.",
+                description = "Open a specific Android system settings screen such as wifi, bluetooth, display, sound, notifications, airplane_mode, accessibility, overlay, device_admin, battery_optimization, or main.",
                 parameters = mapOf(
-                    "target" to Schema.enumeration(
-                        values = SETTINGS_TARGETS,
-                        description = "The Android settings screen to open."
-                    )
+                    "target" to Schema.enumeration(values = SETTINGS_TARGETS, description = "The Android settings screen to open.")
                 )
             ),
             FunctionDeclaration(
                 name = TOOL_MAKE_PHONE_CALL,
-                description = "Initiate a phone call or open the Phone Dialer pre-filled with a phone number.",
+                description = "Call a saved contact by name or dial a phone number directly, with optional speakerphone.",
                 parameters = mapOf(
-                    "phone_number" to Schema.string(
-                        description = "Phone number digits to dial (leave empty to open the Phone Dialer)."
-                    )
+                    "contact_name" to Schema.string(description = "Saved contact name to look up and call (e.g., 'Mom', 'Dad')."),
+                    "phone_number" to Schema.string(description = "Phone number digits to dial if calling by number."),
+                    "speakerphone" to Schema.boolean(description = "True to automatically enable speakerphone during the call.")
                 ),
-                optionalParameters = listOf("phone_number")
+                optionalParameters = listOf("contact_name", "phone_number", "speakerphone")
             ),
             FunctionDeclaration(
                 name = TOOL_SEND_WHATSAPP_MESSAGE,
                 description = "Send or draft a WhatsApp message to a phone number or contact.",
                 parameters = mapOf(
-                    "recipient" to Schema.string(
-                        description = "Recipient phone number (with country code if available) or contact name."
-                    ),
-                    "message" to Schema.string(
-                        description = "Message text to pre-fill in WhatsApp."
-                    )
+                    "recipient" to Schema.string(description = "Recipient phone number or contact name."),
+                    "message" to Schema.string(description = "Message text to pre-fill in WhatsApp.")
                 ),
                 optionalParameters = listOf("recipient", "message")
             )
@@ -284,10 +390,123 @@ object NovaDeviceTools {
     }
 
     /**
-     * Direct REST API v1beta `tools` JSON array for user-supplied API keys.
+     * Direct REST API v1beta `tools` JSON array for user-supplied API keys (all 29 tools).
      */
     fun restToolsJsonArray(): JSONArray {
         val declarations = JSONArray().apply {
+            put(
+                buildRestDeclaration(
+                    name = TOOL_CAPTURE_SCREEN,
+                    description = "Inspect what is currently visible on the user's Android screen: foreground app, visible text/messages, clickable buttons, input fields, and live visual screenshot."
+                )
+            )
+            put(
+                buildRestDeclaration(
+                    name = TOOL_CLICK_TEXT,
+                    description = "Tap/click a visible button, icon, tab, video, contact, or text item on the current Android screen via Accessibility.",
+                    properties = mapOf(
+                        "target" to jsonParam("STRING", "Visible text, content description, or button label to tap."),
+                        "occurrence_index" to jsonParam("INTEGER", "Optional 0-based index when multiple matches appear.")
+                    ),
+                    required = listOf("target")
+                )
+            )
+            put(
+                buildRestDeclaration(
+                    name = TOOL_INPUT_TEXT,
+                    description = "Type text into the focused or specified input box on screen, and optionally press Send/Search.",
+                    properties = mapOf(
+                        "text" to jsonParam("STRING", "Text to enter into the input box."),
+                        "field_hint" to jsonParam("STRING", "Optional hint/label of the input box."),
+                        "submit" to jsonParam("BOOLEAN", "True to automatically press Send/Search/Enter after typing.")
+                    ),
+                    required = listOf("text")
+                )
+            )
+            put(
+                buildRestDeclaration(
+                    name = TOOL_SCROLL_SCREEN,
+                    description = "Scroll or swipe the current Android screen (down, up, left, right, next, previous).",
+                    properties = mapOf(
+                        "direction" to jsonEnumParam(SCROLL_DIRECTIONS, "Swipe direction.")
+                    ),
+                    required = listOf("direction")
+                )
+            )
+            put(
+                buildRestDeclaration(
+                    name = TOOL_GO_BACK,
+                    description = "Press the Android Back navigation button globally."
+                )
+            )
+            put(
+                buildRestDeclaration(
+                    name = TOOL_GO_HOME,
+                    description = "Navigate to the Android Home screen globally."
+                )
+            )
+            put(
+                buildRestDeclaration(
+                    name = TOOL_TAKE_SCREENSHOT,
+                    description = "Take a native Android system screenshot of the current screen."
+                )
+            )
+            put(
+                buildRestDeclaration(
+                    name = TOOL_SEARCH_CONTACT,
+                    description = "Search the user's saved Android Contacts by name or phone number.",
+                    properties = mapOf(
+                        "query" to jsonParam("STRING", "Contact name or partial phone digits to search for.")
+                    ),
+                    required = listOf("query")
+                )
+            )
+            put(
+                buildRestDeclaration(
+                    name = TOOL_SEARCH_PHOTOS,
+                    description = "Search photos in the user's Android Gallery / MediaStore by folder, filename, date, or 'latest'.",
+                    properties = mapOf(
+                        "query" to jsonParam("STRING", "Keyword such as 'latest', 'Camera', 'Screenshots', or filename."),
+                        "limit" to jsonParam("INTEGER", "Maximum number of photo matches to return.")
+                    )
+                )
+            )
+            put(
+                buildRestDeclaration(
+                    name = TOOL_SHARE_PHOTO,
+                    description = "Share a Gallery photo directly to WhatsApp, Instagram, Telegram, or another app.",
+                    properties = mapOf(
+                        "photo_uri" to jsonParam("STRING", "Exact content:// URI from search_photos."),
+                        "query" to jsonParam("STRING", "Keyword such as 'latest' if photo_uri is omitted."),
+                        "target_app" to jsonParam("STRING", "Destination app such as 'whatsapp', 'instagram', or 'telegram'."),
+                        "caption" to jsonParam("STRING", "Optional caption to include with the photo.")
+                    )
+                )
+            )
+            put(
+                buildRestDeclaration(
+                    name = TOOL_AUTOMATE_WHATSAPP,
+                    description = "Autonomously resolve a contact name or phone number, open their WhatsApp chat, type the message, and tap Send automatically via Accessibility.",
+                    properties = mapOf(
+                        "recipient" to jsonParam("STRING", "Contact name or phone number."),
+                        "message" to jsonParam("STRING", "Message text to send."),
+                        "auto_send" to jsonParam("BOOLEAN", "True to click Send automatically.")
+                    ),
+                    required = listOf("recipient", "message")
+                )
+            )
+            put(
+                buildRestDeclaration(
+                    name = TOOL_AUTOMATE_YOUTUBE,
+                    description = "Open YouTube, search for a channel or video query, optionally play the top video, and optionally tap Subscribe.",
+                    properties = mapOf(
+                        "query" to jsonParam("STRING", "Video title, topic, or channel name to search on YouTube."),
+                        "auto_play" to jsonParam("BOOLEAN", "True to open/play the top matching video."),
+                        "subscribe" to jsonParam("BOOLEAN", "True to automatically tap Subscribe.")
+                    ),
+                    required = listOf("query")
+                )
+            )
             put(
                 buildRestDeclaration(
                     name = TOOL_LOCK_SCREEN,
@@ -314,7 +533,7 @@ object NovaDeviceTools {
                     name = TOOL_SET_BRIGHTNESS,
                     description = "Set the Android phone screen brightness to a specific percentage from 0 to 100.",
                     properties = mapOf(
-                        "percent" to jsonParam("INTEGER", "Target screen brightness percentage from 0 (dimmest) to 100 (brightest).")
+                        "percent" to jsonParam("INTEGER", "Target screen brightness percentage from 0 to 100.")
                     ),
                     required = listOf("percent")
                 )
@@ -384,7 +603,7 @@ object NovaDeviceTools {
             put(
                 buildRestDeclaration(
                     name = TOOL_OPEN_APP,
-                    description = "Launch any installed Android application by name (YouTube, WhatsApp, Instagram, Chrome, Maps, Spotify, Gmail, Camera, Settings, etc.).",
+                    description = "Launch any installed Android application by name (YouTube, WhatsApp, Instagram, Gallery, Photos, Chrome, Maps, Spotify, Gmail, Camera, Settings, etc.).",
                     properties = mapOf(
                         "app_name" to jsonParam("STRING", "Human-readable name of the Android app to open.")
                     ),
@@ -410,9 +629,11 @@ object NovaDeviceTools {
             put(
                 buildRestDeclaration(
                     name = TOOL_MAKE_PHONE_CALL,
-                    description = "Initiate a phone call or open the Phone Dialer pre-filled with a phone number.",
+                    description = "Call a saved contact by name or dial a phone number directly, with optional speakerphone.",
                     properties = mapOf(
-                        "phone_number" to jsonParam("STRING", "Phone number digits to dial.")
+                        "contact_name" to jsonParam("STRING", "Saved contact name to look up and call."),
+                        "phone_number" to jsonParam("STRING", "Phone number digits to dial."),
+                        "speakerphone" to jsonParam("BOOLEAN", "True to enable speakerphone during the call.")
                     )
                 )
             )
@@ -501,504 +722,5 @@ object NovaDeviceTools {
             result[key] = if (value == JSONObject.NULL) null else value
         }
         return result
-    }
-}
-
-/**
- * Executes validated AI function calls directly against [DeviceControlRepository],
- * handling all 17 native Android device controls with real hardware & system execution.
- */
-class DeviceControlToolExecutor(
-    private val repository: DeviceControlRepository
-) : AiToolExecutor {
-
-    override suspend fun executeTool(
-        name: String,
-        args: Map<String, Any?>
-    ): AiToolExecutionOutput {
-        return when (name.trim().lowercase()) {
-            NovaDeviceTools.TOOL_LOCK_SCREEN -> handleLockScreen()
-            NovaDeviceTools.TOOL_WAKE_SCREEN -> handleWakeScreen()
-            NovaDeviceTools.TOOL_TOGGLE_FLASHLIGHT -> handleToggleFlashlight(args)
-            NovaDeviceTools.TOOL_SET_BRIGHTNESS -> handleSetBrightness(args)
-            NovaDeviceTools.TOOL_GET_BRIGHTNESS -> handleGetBrightness()
-            NovaDeviceTools.TOOL_ADJUST_VOLUME -> handleAdjustVolume(args)
-            NovaDeviceTools.TOOL_TOGGLE_WIFI -> handleToggleWifi(args)
-            NovaDeviceTools.TOOL_TOGGLE_BLUETOOTH -> handleToggleBluetooth(args)
-            NovaDeviceTools.TOOL_TOGGLE_AIRPLANE_MODE -> handleToggleAirplaneMode(args)
-            NovaDeviceTools.TOOL_GET_BATTERY_STATUS -> handleGetBatteryStatus()
-            NovaDeviceTools.TOOL_GET_STORAGE_INFO -> handleGetStorageInfo()
-            NovaDeviceTools.TOOL_GET_DEVICE_INFO -> handleGetDeviceInfo()
-            NovaDeviceTools.TOOL_OPEN_APP -> handleOpenApp(args)
-            NovaDeviceTools.TOOL_OPEN_CAMERA -> handleOpenCamera()
-            NovaDeviceTools.TOOL_OPEN_SETTINGS -> handleOpenSettings(args)
-            NovaDeviceTools.TOOL_MAKE_PHONE_CALL -> handleMakePhoneCall(args)
-            NovaDeviceTools.TOOL_SEND_WHATSAPP_MESSAGE -> handleSendWhatsApp(args)
-            else -> AiToolExecutionOutput(
-                toolName = name,
-                success = false,
-                status = "unsupported",
-                message = "Unknown device control tool '$name'."
-            )
-        }
-    }
-
-    private suspend fun handleLockScreen(): AiToolExecutionOutput {
-        val cmd = StructuredDeviceCommand(
-            rawCommand = "lock_screen()",
-            action = DeviceActionType.LOCK_SCREEN,
-            target = "lock"
-        )
-        return when (val result = repository.processStructuredCommand(cmd, confirmed = true)) {
-            is DeviceExecutionResult.Executed -> AiToolExecutionOutput(
-                toolName = NovaDeviceTools.TOOL_LOCK_SCREEN,
-                success = true,
-                status = "executed",
-                message = result.message
-            )
-            is DeviceExecutionResult.PermissionRequired -> {
-                result.settingsTarget?.let { target ->
-                    repository.openSettingsFallback(target, "Enable Screen Lock Permission")
-                }
-                AiToolExecutionOutput(
-                    toolName = NovaDeviceTools.TOOL_LOCK_SCREEN,
-                    success = false,
-                    status = "permission_required",
-                    message = "${result.rationale} I opened the Settings screen so you can enable it in one tap.",
-                    data = mapOf("settings_opened" to (result.settingsTarget ?: "accessibility"))
-                )
-            }
-            else -> mapStandardResult(NovaDeviceTools.TOOL_LOCK_SCREEN, result)
-        }
-    }
-
-    private suspend fun handleWakeScreen(): AiToolExecutionOutput {
-        val cmd = StructuredDeviceCommand(
-            rawCommand = "wake_screen()",
-            action = DeviceActionType.WAKE_SCREEN,
-            target = "wake"
-        )
-        return mapStandardResult(
-            toolName = NovaDeviceTools.TOOL_WAKE_SCREEN,
-            result = repository.processStructuredCommand(cmd, confirmed = true)
-        )
-    }
-
-    private suspend fun handleToggleFlashlight(args: Map<String, Any?>): AiToolExecutionOutput {
-        val enable = extractBoolean(args["enable"])
-        val target = when (enable) {
-            true -> "on"
-            false -> "off"
-            null -> "toggle"
-        }
-        val cmd = StructuredDeviceCommand(
-            rawCommand = "toggle_flashlight($target)",
-            action = DeviceActionType.TOGGLE_FLASHLIGHT,
-            target = target
-        )
-        return mapStandardResult(
-            toolName = NovaDeviceTools.TOOL_TOGGLE_FLASHLIGHT,
-            result = repository.processStructuredCommand(cmd, confirmed = true),
-            extraData = mapOf("requested_state" to target)
-        )
-    }
-
-    private suspend fun handleSetBrightness(args: Map<String, Any?>): AiToolExecutionOutput {
-        val percent = extractInt(args["percent"]) ?: extractInt(args["level"]) ?: extractInt(args["value"])
-        if (percent == null || percent !in 0..100) {
-            return AiToolExecutionOutput(
-                toolName = NovaDeviceTools.TOOL_SET_BRIGHTNESS,
-                success = false,
-                status = "invalid_argument",
-                message = "Brightness percentage must be a number between 0 and 100."
-            )
-        }
-        val cmd = StructuredDeviceCommand(
-            rawCommand = "set_brightness($percent%)",
-            action = DeviceActionType.SET_BRIGHTNESS,
-            target = "brightness",
-            value = percent
-        )
-        return when (val result = repository.processStructuredCommand(cmd, confirmed = true)) {
-            is DeviceExecutionResult.Executed -> AiToolExecutionOutput(
-                toolName = NovaDeviceTools.TOOL_SET_BRIGHTNESS,
-                success = true,
-                status = "executed",
-                message = result.message,
-                data = mapOf("brightness_percent" to percent.toString())
-            )
-            is DeviceExecutionResult.PermissionRequired -> {
-                result.settingsTarget?.let { target ->
-                    repository.openSettingsFallback(target, "Grant Modify System Settings")
-                }
-                AiToolExecutionOutput(
-                    toolName = NovaDeviceTools.TOOL_SET_BRIGHTNESS,
-                    success = false,
-                    status = "permission_required",
-                    message = "${result.rationale} I opened Modify System Settings—enable it and try again.",
-                    data = mapOf("settings_opened" to (result.settingsTarget ?: "write_settings"))
-                )
-            }
-            else -> mapStandardResult(NovaDeviceTools.TOOL_SET_BRIGHTNESS, result)
-        }
-    }
-
-    private suspend fun handleGetBrightness(): AiToolExecutionOutput {
-        val cmd = StructuredDeviceCommand(
-            rawCommand = "get_brightness()",
-            action = DeviceActionType.GET_BRIGHTNESS,
-            target = "brightness"
-        )
-        val snap = repository.captureStatusSnapshot()
-        return mapStandardResult(
-            toolName = NovaDeviceTools.TOOL_GET_BRIGHTNESS,
-            result = repository.processStructuredCommand(cmd, confirmed = true),
-            extraData = buildMap {
-                snap.brightnessPercent?.let { put("brightness_percent", it.toString()) }
-                put("can_write_system_settings", snap.canWriteSystemSettings.toString())
-            }
-        )
-    }
-
-    private suspend fun handleAdjustVolume(args: Map<String, Any?>): AiToolExecutionOutput {
-        val stream = args["stream"]?.toString()?.trim()?.lowercase().orEmpty()
-        val isRing = stream == "ring" || stream == "ringtone" || stream == "ringer"
-        val percent = extractInt(args["percent"])
-        val direction = args["direction"]?.toString()?.trim()?.lowercase().orEmpty()
-        val cmd = when {
-            percent != null -> StructuredDeviceCommand(
-                rawCommand = "adjust_volume(stream=${if (isRing) "ring" else "media"}, percent=$percent)",
-                action = if (isRing) DeviceActionType.SET_RING_VOLUME else DeviceActionType.SET_VOLUME,
-                target = if (isRing) "ring" else "media",
-                value = percent.coerceIn(0, 100)
-            )
-            direction.isNotBlank() -> StructuredDeviceCommand(
-                rawCommand = "adjust_volume(stream=${if (isRing) "ring" else "media"}, direction=$direction)",
-                action = if (isRing) DeviceActionType.ADJUST_RING_VOLUME else DeviceActionType.ADJUST_VOLUME,
-                target = direction
-            )
-            else -> return AiToolExecutionOutput(
-                toolName = NovaDeviceTools.TOOL_ADJUST_VOLUME,
-                success = false,
-                status = "invalid_argument",
-                message = "Specify either direction ('up', 'down', 'mute') or percent (0-100)."
-            )
-        }
-        return mapStandardResult(
-            toolName = NovaDeviceTools.TOOL_ADJUST_VOLUME,
-            result = repository.processStructuredCommand(cmd, confirmed = true),
-            extraData = mapOf("stream" to if (isRing) "ring" else "media")
-        )
-    }
-
-    private suspend fun handleToggleWifi(args: Map<String, Any?>): AiToolExecutionOutput {
-        val enable = extractBoolean(args["enable"])
-        val intentLabel = when (enable) {
-            true -> "turn Wi-Fi on"
-            false -> "turn Wi-Fi off"
-            null -> "toggle Wi-Fi"
-        }
-        val panelCmd = StructuredDeviceCommand(
-            rawCommand = "toggle_wifi($enable)",
-            action = DeviceActionType.OPEN_SETTINGS,
-            target = "internet"
-        )
-        var result = repository.processStructuredCommand(panelCmd, confirmed = true)
-        if (result !is DeviceExecutionResult.Executed) {
-            result = repository.processStructuredCommand(
-                panelCmd.copy(target = "wifi"),
-                confirmed = true
-            )
-        }
-        return if (result is DeviceExecutionResult.Executed) {
-            AiToolExecutionOutput(
-                toolName = NovaDeviceTools.TOOL_TOGGLE_WIFI,
-                success = true,
-                status = "settings_opened",
-                message = "Opened the Wi-Fi & Internet panel so you can $intentLabel in one tap.",
-                data = mapOf("requested_state" to (enable?.toString() ?: "toggle"))
-            )
-        } else {
-            mapStandardResult(NovaDeviceTools.TOOL_TOGGLE_WIFI, result)
-        }
-    }
-
-    private suspend fun handleToggleBluetooth(args: Map<String, Any?>): AiToolExecutionOutput {
-        val enable = extractBoolean(args["enable"])
-        val intentLabel = when (enable) {
-            true -> "turn Bluetooth on"
-            false -> "turn Bluetooth off"
-            null -> "toggle Bluetooth"
-        }
-        val cmd = StructuredDeviceCommand(
-            rawCommand = "toggle_bluetooth($enable)",
-            action = DeviceActionType.OPEN_SETTINGS,
-            target = "bluetooth"
-        )
-        val result = repository.processStructuredCommand(cmd, confirmed = true)
-        return if (result is DeviceExecutionResult.Executed) {
-            AiToolExecutionOutput(
-                toolName = NovaDeviceTools.TOOL_TOGGLE_BLUETOOTH,
-                success = true,
-                status = "settings_opened",
-                message = "Opened Bluetooth Settings so you can $intentLabel in one tap.",
-                data = mapOf("requested_state" to (enable?.toString() ?: "toggle"))
-            )
-        } else {
-            mapStandardResult(NovaDeviceTools.TOOL_TOGGLE_BLUETOOTH, result)
-        }
-    }
-
-    private suspend fun handleToggleAirplaneMode(args: Map<String, Any?>): AiToolExecutionOutput {
-        val enable = extractBoolean(args["enable"])
-        val intentLabel = when (enable) {
-            true -> "turn Airplane Mode on"
-            false -> "turn Airplane Mode off"
-            null -> "toggle Airplane Mode"
-        }
-        val cmd = StructuredDeviceCommand(
-            rawCommand = "toggle_airplane_mode($enable)",
-            action = DeviceActionType.OPEN_SETTINGS,
-            target = "airplane_mode"
-        )
-        val result = repository.processStructuredCommand(cmd, confirmed = true)
-        return if (result is DeviceExecutionResult.Executed) {
-            AiToolExecutionOutput(
-                toolName = NovaDeviceTools.TOOL_TOGGLE_AIRPLANE_MODE,
-                success = true,
-                status = "settings_opened",
-                message = "Opened Airplane Mode settings so you can $intentLabel in one tap.",
-                data = mapOf("requested_state" to (enable?.toString() ?: "toggle"))
-            )
-        } else {
-            mapStandardResult(NovaDeviceTools.TOOL_TOGGLE_AIRPLANE_MODE, result)
-        }
-    }
-
-    private suspend fun handleGetBatteryStatus(): AiToolExecutionOutput {
-        val cmd = StructuredDeviceCommand(
-            rawCommand = "get_battery_status()",
-            action = DeviceActionType.GET_BATTERY_STATUS,
-            target = "battery"
-        )
-        val snap = repository.captureStatusSnapshot()
-        return mapStandardResult(
-            toolName = NovaDeviceTools.TOOL_GET_BATTERY_STATUS,
-            result = repository.processStructuredCommand(cmd, confirmed = true),
-            extraData = buildMap {
-                snap.batteryPercent?.let { put("battery_percent", it.toString()) }
-                put("is_charging", snap.isCharging.toString())
-                put("charging_source", snap.chargingSource)
-            }
-        )
-    }
-
-    private suspend fun handleGetStorageInfo(): AiToolExecutionOutput {
-        val cmd = StructuredDeviceCommand(
-            rawCommand = "get_storage_info()",
-            action = DeviceActionType.GET_STORAGE_INFO,
-            target = "storage"
-        )
-        val snap = repository.captureStatusSnapshot()
-        return mapStandardResult(
-            toolName = NovaDeviceTools.TOOL_GET_STORAGE_INFO,
-            result = repository.processStructuredCommand(cmd, confirmed = true),
-            extraData = buildMap {
-                snap.availableStorageGb?.let { put("available_storage_gb", it.toString()) }
-                snap.totalStorageGb?.let { put("total_storage_gb", it.toString()) }
-                snap.availableRamGb?.let { put("available_ram_gb", it.toString()) }
-                snap.totalRamGb?.let { put("total_ram_gb", it.toString()) }
-            }
-        )
-    }
-
-    private suspend fun handleGetDeviceInfo(): AiToolExecutionOutput {
-        val cmd = StructuredDeviceCommand(
-            rawCommand = "get_device_info()",
-            action = DeviceActionType.GET_DEVICE_INFO,
-            target = "device"
-        )
-        val snap = repository.captureStatusSnapshot()
-        return mapStandardResult(
-            toolName = NovaDeviceTools.TOOL_GET_DEVICE_INFO,
-            result = repository.processStructuredCommand(cmd, confirmed = true),
-            extraData = buildMap {
-                put("device_model", snap.deviceModel)
-                put("android_version", snap.androidVersion)
-                put("local_time", snap.formattedTime)
-                put("local_date", snap.formattedDate)
-                snap.availableRamGb?.let { put("available_ram_gb", it.toString()) }
-                snap.totalRamGb?.let { put("total_ram_gb", it.toString()) }
-            }
-        )
-    }
-
-    private suspend fun handleOpenApp(args: Map<String, Any?>): AiToolExecutionOutput {
-        val rawApp = (args["app_name"] ?: args["appName"] ?: args["target"] ?: args["name"])
-            ?.toString()?.trim().orEmpty()
-        if (rawApp.isEmpty()) {
-            return AiToolExecutionOutput(
-                toolName = NovaDeviceTools.TOOL_OPEN_APP,
-                success = false,
-                status = "invalid_argument",
-                message = "Please specify the name of the Android app to open."
-            )
-        }
-        val normalized = rawApp.lowercase()
-        val cmd = when {
-            normalized == "camera" -> StructuredDeviceCommand(
-                rawCommand = "open_app(camera)",
-                action = DeviceActionType.OPEN_CAMERA,
-                target = "camera"
-            )
-            normalized == "settings" || normalized == "android settings" -> StructuredDeviceCommand(
-                rawCommand = "open_app(settings)",
-                action = DeviceActionType.OPEN_SETTINGS,
-                target = "main"
-            )
-            normalized == "wifi" || normalized == "wi-fi" -> StructuredDeviceCommand(
-                rawCommand = "open_app(wifi)",
-                action = DeviceActionType.OPEN_SETTINGS,
-                target = "wifi"
-            )
-            normalized == "bluetooth" -> StructuredDeviceCommand(
-                rawCommand = "open_app(bluetooth)",
-                action = DeviceActionType.OPEN_SETTINGS,
-                target = "bluetooth"
-            )
-            else -> StructuredDeviceCommand(
-                rawCommand = "open_app($rawApp)",
-                action = DeviceActionType.OPEN_APP,
-                target = rawApp
-            )
-        }
-        return mapStandardResult(
-            toolName = NovaDeviceTools.TOOL_OPEN_APP,
-            result = repository.processStructuredCommand(cmd, confirmed = true),
-            extraData = mapOf("app_name" to rawApp)
-        )
-    }
-
-    private suspend fun handleOpenCamera(): AiToolExecutionOutput {
-        val cmd = StructuredDeviceCommand(
-            rawCommand = "open_camera()",
-            action = DeviceActionType.OPEN_CAMERA,
-            target = "camera"
-        )
-        return mapStandardResult(
-            toolName = NovaDeviceTools.TOOL_OPEN_CAMERA,
-            result = repository.processStructuredCommand(cmd, confirmed = true)
-        )
-    }
-
-    private suspend fun handleOpenSettings(args: Map<String, Any?>): AiToolExecutionOutput {
-        val target = args["target"]?.toString()?.trim()?.lowercase().orEmpty().ifBlank { "main" }
-        val cmd = StructuredDeviceCommand(
-            rawCommand = "open_settings($target)",
-            action = DeviceActionType.OPEN_SETTINGS,
-            target = target
-        )
-        return mapStandardResult(
-            toolName = NovaDeviceTools.TOOL_OPEN_SETTINGS,
-            result = repository.processStructuredCommand(cmd, confirmed = true),
-            extraData = mapOf("target" to target)
-        )
-    }
-
-    private suspend fun handleMakePhoneCall(args: Map<String, Any?>): AiToolExecutionOutput {
-        val number = (args["phone_number"] ?: args["number"] ?: args["phone"] ?: args["target"])
-            ?.toString()?.trim().orEmpty()
-        val cmd = StructuredDeviceCommand(
-            rawCommand = "make_phone_call($number)",
-            action = DeviceActionType.MAKE_CALL,
-            target = number
-        )
-        return mapStandardResult(
-            toolName = NovaDeviceTools.TOOL_MAKE_PHONE_CALL,
-            result = repository.processStructuredCommand(cmd, confirmed = true),
-            extraData = mapOf("phone_number" to number)
-        )
-    }
-
-    private suspend fun handleSendWhatsApp(args: Map<String, Any?>): AiToolExecutionOutput {
-        val recipient = (args["recipient"] ?: args["phone_number"] ?: args["contact"] ?: "")
-            .toString().trim()
-        val message = (args["message"] ?: args["text"] ?: "").toString().trim()
-        val cmd = StructuredDeviceCommand(
-            rawCommand = "send_whatsapp_message($recipient)",
-            action = DeviceActionType.SEND_WHATSAPP,
-            target = recipient,
-            secondaryText = message
-        )
-        return mapStandardResult(
-            toolName = NovaDeviceTools.TOOL_SEND_WHATSAPP_MESSAGE,
-            result = repository.processStructuredCommand(cmd, confirmed = true),
-            extraData = mapOf(
-                "recipient" to recipient,
-                "message_preview" to message.take(80)
-            )
-        )
-    }
-
-    private fun mapStandardResult(
-        toolName: String,
-        result: DeviceExecutionResult,
-        extraData: Map<String, String> = emptyMap()
-    ): AiToolExecutionOutput = when (result) {
-        is DeviceExecutionResult.Executed -> AiToolExecutionOutput(
-            toolName = toolName,
-            success = true,
-            status = "executed",
-            message = listOfNotNull(result.message, result.detail).joinToString(" "),
-            data = extraData
-        )
-        is DeviceExecutionResult.PermissionRequired -> AiToolExecutionOutput(
-            toolName = toolName,
-            success = false,
-            status = "permission_required",
-            message = result.rationale,
-            data = extraData
-        )
-        is DeviceExecutionResult.Unsupported -> AiToolExecutionOutput(
-            toolName = toolName,
-            success = false,
-            status = "unsupported",
-            message = result.explanation,
-            data = extraData
-        )
-        is DeviceExecutionResult.Failed -> AiToolExecutionOutput(
-            toolName = toolName,
-            success = false,
-            status = "failed",
-            message = result.message,
-            data = extraData
-        )
-        is DeviceExecutionResult.NeedsConfirmation -> AiToolExecutionOutput(
-            toolName = toolName,
-            success = false,
-            status = "needs_confirmation",
-            message = result.description,
-            data = extraData
-        )
-    }
-
-    private fun extractInt(value: Any?): Int? = when (value) {
-        is Int -> value
-        is Long -> value.toInt()
-        is Double -> value.toInt()
-        is Float -> value.toInt()
-        is Number -> value.toInt()
-        is String -> value.trim().removeSuffix("%").toDoubleOrNull()?.toInt()
-        else -> null
-    }
-
-    private fun extractBoolean(value: Any?): Boolean? = when (value) {
-        is Boolean -> value
-        is String -> when (value.trim().lowercase()) {
-            "true", "on", "enable", "1" -> true
-            "false", "off", "disable", "0" -> false
-            else -> null
-        }
-        else -> null
     }
 }

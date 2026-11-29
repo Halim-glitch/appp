@@ -38,7 +38,7 @@ import kotlinx.coroutines.launch
 
 class ChatViewModel(
     private val chatRepository: ChatRepository,
-    userRepository: UserRepository,
+    private val userRepository: UserRepository,
     private val aiOrchestrator: NovaAiOrchestrator,
     private val currentUserId: String,
     private val subscriptionManager: SubscriptionManager? = null,
@@ -78,11 +78,21 @@ class ChatViewModel(
     private val _upgradePromptReason = MutableStateFlow<String?>(null)
     val upgradePromptReason: StateFlow<String?> = _upgradePromptReason.asStateFlow()
 
+    private val _isSpeakerMuted = MutableStateFlow(false)
+    val isSpeakerMuted: StateFlow<Boolean> = _isSpeakerMuted.asStateFlow()
+
+    private val _speakingMessageId = MutableStateFlow<String?>(null)
+    val speakingMessageId: StateFlow<String?> = _speakingMessageId.asStateFlow()
+
     private var activeGenerationJob: Job? = null
 
     val preferencesState: StateFlow<UserPreferences> = userRepository
         .observeUserPreferences(currentUserId)
-        .map { it ?: UserPreferences(userId = currentUserId) }
+        .map { prefs ->
+            val resolved = prefs ?: UserPreferences(userId = currentUserId)
+            _isSpeakerMuted.value = !resolved.voiceEnabled
+            resolved
+        }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
@@ -191,6 +201,50 @@ class ChatViewModel(
         _actionError.value = null
         _lastFailedPrompt.value = null
         _upgradePromptReason.value = null
+    }
+
+    fun toggleSpeakerMute() {
+        val nextMuted = !_isSpeakerMuted.value
+        _isSpeakerMuted.value = nextMuted
+        if (nextMuted) {
+            voiceEngine?.stopSpeaking()
+            _speakingMessageId.value = null
+        }
+        viewModelScope.launch {
+            userRepository.updatePreferences(voiceEnabled = !nextMuted)
+        }
+    }
+
+    fun replayMessageAudio(messageId: String, content: String) {
+        val engine = voiceEngine ?: return
+        if (_speakingMessageId.value == messageId) {
+            engine.stopSpeaking()
+            _speakingMessageId.value = null
+            return
+        }
+        val clean = content.trim()
+        if (clean.isEmpty()) return
+        val prefs = preferencesState.value
+        val speechProfile = studioSettingsState.value.toSpeechProfile(prefs.preferredLanguage)
+        _speakingMessageId.value = messageId
+        engine.speak(
+            text = clean,
+            languagePreference = prefs.preferredLanguage,
+            speechRate = speechProfile.effectiveSpeed,
+            preferredVoiceName = speechProfile.selectedVoiceId,
+            speechPitch = speechProfile.effectivePitch,
+            onStart = { _speakingMessageId.value = messageId },
+            onComplete = {
+                if (_speakingMessageId.value == messageId) {
+                    _speakingMessageId.value = null
+                }
+            },
+            onError = {
+                if (_speakingMessageId.value == messageId) {
+                    _speakingMessageId.value = null
+                }
+            }
+        )
     }
 
     fun createNewSession() {
@@ -445,14 +499,16 @@ class ChatViewModel(
                 }
 
                 // Speak Chat responses aloud cleanly using the globally selected AI Voice Studio profile
-                if (prefs.voiceEnabled && voiceEngine != null) {
+                if (!_isSpeakerMuted.value && prefs.voiceEnabled && voiceEngine != null) {
                     val speechProfile = studioSettingsState.value.toSpeechProfile(prefs.preferredLanguage)
                     voiceEngine.speak(
                         text = completedText,
                         languagePreference = prefs.preferredLanguage,
                         speechRate = speechProfile.effectiveSpeed,
                         preferredVoiceName = speechProfile.selectedVoiceId,
-                        speechPitch = speechProfile.effectivePitch
+                        speechPitch = speechProfile.effectivePitch,
+                        onComplete = { _speakingMessageId.value = null },
+                        onError = { _speakingMessageId.value = null }
                     )
                 }
             }

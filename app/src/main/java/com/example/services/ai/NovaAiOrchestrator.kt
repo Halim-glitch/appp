@@ -68,7 +68,23 @@ class NovaAiOrchestrator(
             )
         }
 
-        val stableConfig = config.copy(timeoutMs = config.timeoutMs.coerceAtLeast(30_000L))
+        var attachedBase64 = config.attachedScreenJpegBase64
+        if (attachedBase64 == null && config.enableDeviceTools && shouldAutoAttachScreenVision(prompt)) {
+            if (com.example.services.device.ScreenVisionCaptureService.isActive()) {
+                val frame = com.example.services.device.ScreenVisionCaptureService.captureLatestScreenFrame()
+                if (frame != null && frame.jpegBytes.isNotEmpty()) {
+                    attachedBase64 = android.util.Base64.encodeToString(
+                        frame.jpegBytes,
+                        android.util.Base64.NO_WRAP
+                    )
+                }
+            }
+        }
+
+        val stableConfig = config.copy(
+            timeoutMs = config.timeoutMs.coerceAtLeast(45_000L),
+            attachedScreenJpegBase64 = attachedBase64
+        )
         val useDirectUserKeys = userKeyRepository != null &&
             userKeyService != null &&
             userKeyRepository.shouldRouteThroughUserKeys()
@@ -98,6 +114,17 @@ class NovaAiOrchestrator(
                 }
             }
         }
+    }
+
+    private fun shouldAutoAttachScreenVision(prompt: String): Boolean {
+        val lower = prompt.lowercase()
+        val keywords = listOf(
+            "screen", "look at", "what's on", "whats on", "see my", "read this",
+            "reply to this", "explain this", "summarize this", "what is this",
+            "dekho", "kya dikh", "screen par", "screen pe", "message padh",
+            "whatsapp chat", "is email", "this page", "this app", "this photo"
+        )
+        return keywords.any { lower.contains(it) }
     }
 
     private fun isNetworkConnected(ctx: Context): Boolean {

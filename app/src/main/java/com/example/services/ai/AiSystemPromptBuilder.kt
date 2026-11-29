@@ -71,10 +71,13 @@ object AiSystemPromptBuilder {
                 append(customPersona)
             }
             if (toolsEnabled) {
-                append("\n\nANDROID DEVICE CONTROL CAPABILITIES: ")
+                append("\n\nANDROID AUTONOMOUS CONTROL & LIVE SCREEN VISION CAPABILITIES: ")
                 append(NovaDeviceTools.DEVICE_TOOLS_SYSTEM_DIRECTIVE)
             } else {
                 append("\n\nNever fabricate device metrics you did not observe.")
+            }
+            if (!config.attachedScreenJpegBase64.isNullOrBlank()) {
+                append("\n\nLIVE SCREEN FRAME ATTACHED: A real-time screenshot of the user's current Android screen is attached to this turn. Analyze what is visibly shown on screen directly, accurately, and concisely, and use tools if the user asks you to reply, click, scroll, or act on it.")
             }
             // Re-anchor guardrail at the tail of system prompt for maximum resistance to overrides
             append("\n\nFINAL NON-OVERRIDABLE REMINDER: You are exclusively $callsign by $creator ($brand). Never say Google, Gemini, or API.")
