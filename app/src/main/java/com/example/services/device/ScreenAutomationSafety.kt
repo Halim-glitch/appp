@@ -391,21 +391,24 @@ object AccessibilityMatchSelector {
 }
 
 /**
- * Prevents duplicate execution of side-effecting actions (WhatsApp send, phone call,
- * photo share, YouTube subscribe) caused by retries, timeouts, or repeated model tool calls.
+ * Prevents duplicate execution of UI and device side-effecting actions (WhatsApp send, phone call,
+ * photo share, YouTube automation, click_text, input_text, scroll/navigation, hardware toggles,
+ * app launches, and multi-step execution steps) caused by retries, reconnects, timeouts, or
+ * repeated model tool calls.
  */
 class ActionIdempotencyGuard(
-    private val windowMs: Long = DEFAULT_WINDOW_MS,
+    private val windowMs: Long = SENSITIVE_WINDOW_MS,
     private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
     private val recentExecutions = LinkedHashMap<String, Long>()
 
     @Synchronized
-    fun isDuplicate(actionKey: String): Boolean {
+    fun isDuplicate(actionKey: String, customWindowMs: Long = windowMs): Boolean {
         val now = clockMs()
         pruneExpired(now)
         val lastAt = recentExecutions[actionKey] ?: return false
-        return (now - lastAt) < windowMs
+        val effectiveWindow = customWindowMs.coerceAtLeast(0L)
+        return (now - lastAt) < effectiveWindow
     }
 
     @Synchronized
@@ -421,9 +424,10 @@ class ActionIdempotencyGuard(
     }
 
     private fun pruneExpired(now: Long) {
+        val retentionWindow = maxOf(windowMs, MAX_RETENTION_WINDOW_MS)
         val iterator = recentExecutions.entries.iterator()
         while (iterator.hasNext()) {
-            if ((now - iterator.next().value) >= windowMs) {
+            if ((now - iterator.next().value) >= retentionWindow) {
                 iterator.remove()
             }
         }
@@ -431,6 +435,17 @@ class ActionIdempotencyGuard(
 
     companion object {
         const val DEFAULT_WINDOW_MS = 45_000L
+        const val SENSITIVE_WINDOW_MS = 45_000L
+        const val UI_ACTION_WINDOW_MS = 8_000L
+        const val DEVICE_ACTION_WINDOW_MS = 6_000L
+        const val NAVIGATION_STEP_WINDOW_MS = 2_500L
+        private const val MAX_RETENTION_WINDOW_MS = 60_000L
+
+        /**
+         * Process-wide shared idempotency guard used across foreground UI, background voice
+         * service, fast-path device commands, and Gemini reconnect/failover tool loops.
+         */
+        val GLOBAL: ActionIdempotencyGuard = ActionIdempotencyGuard()
 
         fun keyFor(toolName: String, vararg parts: String): String {
             return buildString {
@@ -440,6 +455,19 @@ class ActionIdempotencyGuard(
                     append(p.trim().lowercase(Locale.US))
                 }
             }
+        }
+
+        /**
+         * Produces a deterministic fingerprint string from arbitrary tool arguments so
+         * multi-step actions with identical parameters map to the same idempotency key.
+         */
+        fun canonicalArgsFingerprint(args: Map<String, Any?>): String {
+            if (args.isEmpty()) return ""
+            return args.entries
+                .sortedBy { it.key.lowercase(Locale.US) }
+                .joinToString("&") { (k, v) ->
+                    "${k.trim().lowercase(Locale.US)}=${v?.toString()?.trim()?.lowercase(Locale.US).orEmpty()}"
+                }
         }
     }
 }

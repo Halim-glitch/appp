@@ -535,6 +535,96 @@ class NovaAgentSafetyAndReliabilityTest {
         }
     }
 
+    // 18. Background voice service language sync (Hindi, Hinglish, English locale + speech profile)
+    @Test
+    fun localStudioSettingsSyncsHindiHinglishAndEnglishLocalesAndSpeechProfiles() {
+        val hindiSettings = com.example.core.preferences.LocalStudioSettings(
+            preferredLanguage = com.example.data.model.UserPreferences.LANG_HINDI
+        )
+        assertEquals(com.example.data.model.UserPreferences.LANG_HINDI, hindiSettings.resolvedPreferredLanguage)
+        assertEquals("hi-IN", hindiSettings.speechRecognizerLocale)
+        assertEquals(com.example.data.model.UserPreferences.LANG_HINDI, hindiSettings.toSpeechProfile().languagePreference)
+
+        val hinglishSettings = com.example.core.preferences.LocalStudioSettings(
+            preferredLanguage = com.example.data.model.UserPreferences.LANG_HINGLISH
+        )
+        assertEquals(com.example.data.model.UserPreferences.LANG_HINGLISH, hinglishSettings.resolvedPreferredLanguage)
+        assertEquals("en-IN", hinglishSettings.speechRecognizerLocale)
+        assertEquals(com.example.data.model.UserPreferences.LANG_HINGLISH, hinglishSettings.toSpeechProfile().languagePreference)
+
+        val englishSettings = com.example.core.preferences.LocalStudioSettings(
+            preferredLanguage = com.example.data.model.UserPreferences.LANG_ENGLISH
+        )
+        assertEquals(com.example.data.model.UserPreferences.LANG_ENGLISH, englishSettings.resolvedPreferredLanguage)
+        assertEquals("en-US", englishSettings.speechRecognizerLocale)
+        assertEquals(com.example.data.model.UserPreferences.LANG_ENGLISH, englishSettings.toSpeechProfile().languagePreference)
+
+        // Short aliases and unknown values normalize deterministically
+        assertEquals(
+            com.example.data.model.UserPreferences.LANG_HINDI,
+            com.example.core.preferences.LocalStudioSettings.normalizePreferredLanguage("hi")
+        )
+        assertEquals(
+            "hi-IN",
+            com.example.core.preferences.LocalStudioSettings.speechRecognizerLocaleFor("Hindi")
+        )
+        assertEquals(
+            "en-US",
+            com.example.core.preferences.LocalStudioSettings.speechRecognizerLocaleFor("unknown-lang")
+        )
+    }
+
+    // 19. Global idempotency guard across click_text, input_text, navigation, device, and multi-step actions
+    @Test
+    fun globalIdempotencyGuardEnforcesPerActionWindowsForUiInputNavigationAndMultiStepTools() {
+        var fakeClock = 200_000L
+        val guard = ActionIdempotencyGuard(clockMs = { fakeClock })
+
+        val clickKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_CLICK_TEXT, "com.instagram.android", "Reels", "")
+        val inputKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_INPUT_TEXT, "com.google.android.youtube", "Search", "AI news", "true")
+        val scrollKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_SCROLL_SCREEN, "com.instagram.android", "down")
+        val ytPlayKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_AUTOMATE_YOUTUBE, "autoplay_click", "AI news")
+        val ytSubKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_AUTOMATE_YOUTUBE, "subscribe", "AI news")
+        val brightnessKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_SET_BRIGHTNESS, "75")
+
+        guard.recordExecution(clickKey)
+        guard.recordExecution(inputKey)
+        guard.recordExecution(scrollKey)
+        guard.recordExecution(ytPlayKey)
+        guard.recordExecution(ytSubKey)
+        guard.recordExecution(brightnessKey)
+
+        // Immediate reconnect/retry at +1s: ALL side-effecting actions must be blocked
+        fakeClock += 1_000L
+        assertTrue(guard.isDuplicate(clickKey, ActionIdempotencyGuard.UI_ACTION_WINDOW_MS))
+        assertTrue(guard.isDuplicate(inputKey, ActionIdempotencyGuard.UI_ACTION_WINDOW_MS))
+        assertTrue(guard.isDuplicate(scrollKey, ActionIdempotencyGuard.NAVIGATION_STEP_WINDOW_MS))
+        assertTrue(guard.isDuplicate(ytPlayKey, ActionIdempotencyGuard.UI_ACTION_WINDOW_MS))
+        assertTrue(guard.isDuplicate(ytSubKey, ActionIdempotencyGuard.SENSITIVE_WINDOW_MS))
+        assertTrue(guard.isDuplicate(brightnessKey, ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS))
+
+        // At +3s: repeatable scroll is allowed again, while click/input/brightness/subscribe remain protected
+        fakeClock += 2_000L
+        assertFalse(guard.isDuplicate(scrollKey, ActionIdempotencyGuard.NAVIGATION_STEP_WINDOW_MS))
+        assertTrue(guard.isDuplicate(clickKey, ActionIdempotencyGuard.UI_ACTION_WINDOW_MS))
+        assertTrue(guard.isDuplicate(inputKey, ActionIdempotencyGuard.UI_ACTION_WINDOW_MS))
+        assertTrue(guard.isDuplicate(brightnessKey, ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS))
+        assertTrue(guard.isDuplicate(ytSubKey, ActionIdempotencyGuard.SENSITIVE_WINDOW_MS))
+
+        // At +9s: UI/device actions expire cleanly, while sensitive 45s subscribe remains protected
+        fakeClock += 6_000L
+        assertFalse(guard.isDuplicate(clickKey, ActionIdempotencyGuard.UI_ACTION_WINDOW_MS))
+        assertFalse(guard.isDuplicate(inputKey, ActionIdempotencyGuard.UI_ACTION_WINDOW_MS))
+        assertFalse(guard.isDuplicate(ytPlayKey, ActionIdempotencyGuard.UI_ACTION_WINDOW_MS))
+        assertFalse(guard.isDuplicate(brightnessKey, ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS))
+        assertTrue(guard.isDuplicate(ytSubKey, ActionIdempotencyGuard.SENSITIVE_WINDOW_MS))
+
+        // Canonical argument fingerprint is deterministic regardless of map insertion order
+        val fp1 = ActionIdempotencyGuard.canonicalArgsFingerprint(mapOf("text" to "Hello", "submit" to true))
+        val fp2 = ActionIdempotencyGuard.canonicalArgsFingerprint(mapOf("submit" to true, "text" to "  hello "))
+        assertEquals(fp1, fp2)
+    }
+
     private class InMemoryVaultPersistence : KeyVaultPersistence {
         private val store = LinkedHashMap<String, String>()
         override fun readString(key: String): String? = store[key]

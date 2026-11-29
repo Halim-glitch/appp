@@ -51,8 +51,10 @@ class VoiceViewModel(
     private val deviceControlRepository: DeviceControlRepository,
     private val currentUserId: String,
     private val subscriptionManager: SubscriptionManager? = null,
-    localStudioStore: LocalNovaPreferencesStore? = null
+    private val localStudioStore: LocalNovaPreferencesStore? = null
 ) : ViewModel() {
+
+    private var lastSyncedLocalLanguage: String? = null
 
     val studioSettingsState: StateFlow<LocalStudioSettings> =
         (localStudioStore?.studioSettings ?: flowOf(LocalStudioSettings()))
@@ -208,6 +210,15 @@ class VoiceViewModel(
         .map<UserPreferences?, UiState<UserPreferences>> { prefs ->
             val resolved = prefs ?: UserPreferences(userId = currentUserId)
             _isSpeakerMuted.value = !resolved.voiceEnabled
+            val normalizedLang = LocalStudioSettings.normalizePreferredLanguage(resolved.preferredLanguage)
+            if (normalizedLang != lastSyncedLocalLanguage) {
+                lastSyncedLocalLanguage = normalizedLang
+                localStudioStore?.let { store ->
+                    viewModelScope.launch {
+                        runCatching { store.setPreferredLanguage(normalizedLang) }
+                    }
+                }
+            }
             UiState.Success(resolved)
         }
         .catch { error ->
@@ -923,9 +934,12 @@ class VoiceViewModel(
     }
 
     fun setLanguage(languageCode: String) {
+        val normalized = LocalStudioSettings.normalizePreferredLanguage(languageCode)
+        lastSyncedLocalLanguage = normalized
         viewModelScope.launch {
             _actionError.value = null
-            userRepository.updatePreferences(preferredLanguage = languageCode)
+            runCatching { localStudioStore?.setPreferredLanguage(normalized) }
+            userRepository.updatePreferences(preferredLanguage = normalized)
                 .onFailure { _actionError.value = it.localizedMessage ?: "Could not save language." }
         }
     }

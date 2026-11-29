@@ -63,14 +63,26 @@ class ProfileViewModel(
                 initialValue = LocalStudioSettings()
             )
 
+    private var lastSyncedLocalLanguage: String? = null
+
     val uiState: StateFlow<UiState<ProfileScreenData>> = combine(
         userRepository.observeUserProfile(currentUserId),
         userRepository.observeUserPreferences(currentUserId)
     ) { profile, prefs ->
+        val resolvedPrefs = prefs ?: UserPreferences(userId = currentUserId)
+        val normalizedLang = LocalStudioSettings.normalizePreferredLanguage(resolvedPrefs.preferredLanguage)
+        if (normalizedLang != lastSyncedLocalLanguage) {
+            lastSyncedLocalLanguage = normalizedLang
+            localStudioStore?.let { store ->
+                viewModelScope.launch {
+                    runCatching { store.setPreferredLanguage(normalizedLang) }
+                }
+            }
+        }
         UiState.Success(
             ProfileScreenData(
                 profile = profile,
-                preferences = prefs ?: UserPreferences(userId = currentUserId)
+                preferences = resolvedPrefs
             )
         ) as UiState<ProfileScreenData>
     }.catch { error ->
@@ -166,6 +178,13 @@ class ProfileViewModel(
     ) {
         viewModelScope.launch {
             _errorMessage.value = null
+            val normalizedLang = preferredLanguage?.let {
+                LocalStudioSettings.normalizePreferredLanguage(it)
+            }
+            if (normalizedLang != null) {
+                lastSyncedLocalLanguage = normalizedLang
+                runCatching { localStudioStore?.setPreferredLanguage(normalizedLang) }
+            }
             userRepository.updatePreferences(
                 voiceEnabled = voiceEnabled,
                 hapticsEnabled = hapticsEnabled,
@@ -174,7 +193,7 @@ class ProfileViewModel(
                 voiceSpeed = voiceSpeed,
                 preferredModel = preferredModel,
                 privacyAnalyticsEnabled = privacyAnalyticsEnabled,
-                preferredLanguage = preferredLanguage,
+                preferredLanguage = normalizedLang,
                 responseStyle = responseStyle,
                 voiceName = voiceName,
                 memoryEnabled = memoryEnabled

@@ -6,11 +6,13 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.UserPreferences
 import com.example.services.voice.NovaSpeechProfile
 import com.example.services.voice.NovaVoicePreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import java.util.Locale
 
 private val Context.novaLocalStudioDataStore by preferencesDataStore(name = "nova_local_studio_prefs")
 
@@ -66,7 +68,8 @@ data class LocalStudioSettings(
     val brandName: String = DEFAULT_BRAND_NAME,
     val assistantCallsign: String = DEFAULT_ASSISTANT_CALLSIGN,
     val creatorName: String = DEFAULT_CREATOR_NAME,
-    val backgroundHandsFreeEnabled: Boolean = false
+    val backgroundHandsFreeEnabled: Boolean = false,
+    val preferredLanguage: String = UserPreferences.LANG_ENGLISH
 ) {
     val resolvedBrandName: String
         get() = brandName.trim().ifBlank { DEFAULT_BRAND_NAME }
@@ -76,6 +79,12 @@ data class LocalStudioSettings(
 
     val resolvedCreatorName: String
         get() = creatorName.trim().ifBlank { DEFAULT_CREATOR_NAME }
+
+    val resolvedPreferredLanguage: String
+        get() = normalizePreferredLanguage(preferredLanguage)
+
+    val speechRecognizerLocale: String
+        get() = speechRecognizerLocaleFor(resolvedPreferredLanguage)
 
     /**
      * Returns the active system persona prompt to inject into AI requests.
@@ -87,24 +96,47 @@ data class LocalStudioSettings(
         return personaPreset.promptTemplate
     }
 
-    fun toSpeechProfile(languagePreference: String): NovaSpeechProfile = NovaSpeechProfile(
+    fun toSpeechProfile(languagePreference: String = resolvedPreferredLanguage): NovaSpeechProfile = NovaSpeechProfile(
         selectedVoiceId = selectedVoiceId.ifBlank { NovaVoicePreset.NOVA_SWEET.id },
         speed = voicePlaybackSpeed.coerceIn(NovaSpeechProfile.MIN_SPEED, NovaSpeechProfile.MAX_SPEED),
         pitch = voicePitch.coerceIn(NovaSpeechProfile.MIN_PITCH, NovaSpeechProfile.MAX_PITCH),
-        languagePreference = languagePreference
+        languagePreference = normalizePreferredLanguage(languagePreference)
     )
 
     companion object {
         const val DEFAULT_BRAND_NAME = "Nova AI"
         const val DEFAULT_ASSISTANT_CALLSIGN = "Nova"
         const val DEFAULT_CREATOR_NAME = "BlueIcon Studio"
+
+        /**
+         * Normalizes any language code or alias into one of [UserPreferences.SUPPORTED_LANGUAGES].
+         */
+        fun normalizePreferredLanguage(raw: String?): String {
+            return when (raw?.trim()?.lowercase(Locale.US)) {
+                "hi", "hi-in", "hindi" -> UserPreferences.LANG_HINDI
+                "hinglish", "hi-en" -> UserPreferences.LANG_HINGLISH
+                "en", "en-us", "en-in", "english" -> UserPreferences.LANG_ENGLISH
+                else -> UserPreferences.LANG_ENGLISH
+            }
+        }
+
+        /**
+         * Maps user language preference (Hindi, Hinglish, English) to the Android SpeechRecognizer locale tag.
+         */
+        fun speechRecognizerLocaleFor(languagePreference: String?): String {
+            return when (normalizePreferredLanguage(languagePreference)) {
+                UserPreferences.LANG_HINDI -> "hi-IN"
+                UserPreferences.LANG_HINGLISH -> "en-IN"
+                else -> "en-US"
+            }
+        }
     }
 }
 
 /**
  * Local Jetpack DataStore persistence for:
  * - White-label Brand Identity (App/Brand Name, Wake-Word Callsign, Creator/Company Name)
- * - Background Hands-Free Wake-Word Service toggle
+ * - Background Hands-Free Wake-Word Service toggle & synced preferred language
  * - Visual core style (3D Orb vs Cyber Anime Avatar)
  * - Custom AI Behavior & Persona System Prompt
  * - AI Voice Studio selection (Native Audio / Neural Voice ID, Playback Speed, and Tone Pitch)
@@ -121,6 +153,7 @@ class LocalNovaPreferencesStore(private val context: Context) {
     private val keyAssistantCallsign = stringPreferencesKey("white_label_assistant_callsign")
     private val keyCreatorName = stringPreferencesKey("white_label_creator_name")
     private val keyBackgroundHandsFree = booleanPreferencesKey("background_hands_free_enabled")
+    private val keyPreferredLanguage = stringPreferencesKey("preferred_language")
 
     val studioSettings: Flow<LocalStudioSettings> = context.novaLocalStudioDataStore.data
         .map { prefs ->
@@ -146,7 +179,8 @@ class LocalNovaPreferencesStore(private val context: Context) {
                     ?: LocalStudioSettings.DEFAULT_ASSISTANT_CALLSIGN,
                 creatorName = prefs[keyCreatorName]?.trim()?.takeIf { it.isNotEmpty() }
                     ?: LocalStudioSettings.DEFAULT_CREATOR_NAME,
-                backgroundHandsFreeEnabled = prefs[keyBackgroundHandsFree] ?: false
+                backgroundHandsFreeEnabled = prefs[keyBackgroundHandsFree] ?: false,
+                preferredLanguage = LocalStudioSettings.normalizePreferredLanguage(prefs[keyPreferredLanguage])
             )
         }
         .catch { emit(LocalStudioSettings()) }
@@ -190,6 +224,13 @@ class LocalNovaPreferencesStore(private val context: Context) {
     suspend fun setBackgroundHandsFreeEnabled(enabled: Boolean) {
         context.novaLocalStudioDataStore.edit { prefs ->
             prefs[keyBackgroundHandsFree] = enabled
+        }
+    }
+
+    suspend fun setPreferredLanguage(languageCode: String) {
+        val normalized = LocalStudioSettings.normalizePreferredLanguage(languageCode)
+        context.novaLocalStudioDataStore.edit { prefs ->
+            prefs[keyPreferredLanguage] = normalized
         }
     }
 

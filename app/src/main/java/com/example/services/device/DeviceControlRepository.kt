@@ -15,7 +15,8 @@ class DeviceControlRepository(
     private val parser: VoiceCommandParser,
     private val validator: DeviceActionValidator,
     private val executor: DeviceActionExecutor,
-    private val history: DeviceActionHistory? = null
+    private val history: DeviceActionHistory? = null,
+    private val idempotencyGuard: ActionIdempotencyGuard = ActionIdempotencyGuard.GLOBAL
 ) : DeviceControlServiceContract {
 
     fun observeActionHistory(userId: String): Flow<List<DeviceActionRecord>> =
@@ -53,7 +54,34 @@ class DeviceControlRepository(
         if (!parser.isSafeSingleStepFastPath(input, parsed)) return null
         val validated = validator.validate(parsed) as? DeviceActionValidator.ValidationOutcome.Valid ?: return null
         if (validated.command.requiresConfirmation) return null
-        return processStructuredCommand(validated.command, confirmed = true)
+
+        val isReadOnlyQuery = validated.command.action in READ_ONLY_FAST_PATH_ACTIONS
+        val dedupKey = ActionIdempotencyGuard.keyFor(
+            "fast_path_${validated.command.action.wireId}",
+            validated.command.target,
+            validated.command.value?.toString().orEmpty()
+        )
+        if (!isReadOnlyQuery && idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS)) {
+            return DeviceExecutionResult.Executed(
+                action = validated.command.action,
+                message = "Already executed that command a moment ago."
+            )
+        }
+        val outcome = processStructuredCommand(validated.command, confirmed = true)
+        if (!isReadOnlyQuery && outcome is DeviceExecutionResult.Executed) {
+            idempotencyGuard.recordExecution(dedupKey)
+        }
+        return outcome
+    }
+
+    private companion object {
+        val READ_ONLY_FAST_PATH_ACTIONS: Set<DeviceActionType> = setOf(
+            DeviceActionType.GET_BATTERY_STATUS,
+            DeviceActionType.GET_STORAGE_INFO,
+            DeviceActionType.GET_DEVICE_INFO,
+            DeviceActionType.GET_DATE_TIME,
+            DeviceActionType.GET_BRIGHTNESS
+        )
     }
 
     /**

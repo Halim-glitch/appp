@@ -107,7 +107,9 @@ object NovaDeviceTools {
         TOOL_SHARE_PHOTO,
         TOOL_CLICK_TEXT,
         TOOL_INPUT_TEXT,
-        TOOL_LOCK_SCREEN
+        TOOL_LOCK_SCREEN,
+        TOOL_AUTOMATE_YOUTUBE,
+        TOOL_TAKE_SCREENSHOT
     )
 
     const val DEVICE_TOOLS_SYSTEM_DIRECTIVE =

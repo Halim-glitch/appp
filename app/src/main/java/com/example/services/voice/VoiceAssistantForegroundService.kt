@@ -172,9 +172,15 @@ class VoiceAssistantForegroundService : Service() {
 
         settingsObserverJob = serviceScope.launch {
             preferencesStore.studioSettings.collectLatest { settings ->
+                val languageChanged = currentSettings.resolvedPreferredLanguage != settings.resolvedPreferredLanguage
                 currentSettings = settings
                 if (_isRunning.value) {
                     updateOngoingNotification(currentNotificationSubtitle())
+                    if (languageChanged && !isPausedForForegroundApp && phase == ListenPhase.WAKE_WORD) {
+                        cancelActiveRecognizer()
+                        phase = ListenPhase.IDLE
+                        scheduleWakeRestart(delayMs = 250L)
+                    }
                 }
             }
         }
@@ -364,13 +370,15 @@ class VoiceAssistantForegroundService : Service() {
                     override fun onEvent(eventType: Int, params: Bundle?) = Unit
                 })
 
+                val recognizerLocale = currentSettings.speechRecognizerLocale
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(
                         RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                         RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                     )
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "en-IN")
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, recognizerLocale)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, recognizerLocale)
+                    putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
                     putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
@@ -462,12 +470,13 @@ class VoiceAssistantForegroundService : Service() {
                 return@launch
             }
 
+            val preferredLang = settings.resolvedPreferredLanguage
             val config = AiRequestConfig(
                 modelId = UserPreferences.DEFAULT_GEMINI_MODEL,
                 assistantName = callsign,
                 brandName = brandName,
                 creatorName = creatorName,
-                preferredLanguage = UserPreferences.LANG_ENGLISH,
+                preferredLanguage = preferredLang,
                 responseStyle = "concise",
                 customSystemPrompt = settings.effectiveSystemPersonaPrompt(),
                 memoryEnabled = false,
@@ -523,13 +532,14 @@ class VoiceAssistantForegroundService : Service() {
         _activeStatus.value = "Speaking response..."
         updateOngoingNotification("${currentSettings.resolvedCallsign} is speaking…")
 
-        val speechProfile = currentSettings.toSpeechProfile(UserPreferences.LANG_ENGLISH)
+        val preferredLang = currentSettings.resolvedPreferredLanguage
+        val speechProfile = currentSettings.toSpeechProfile(preferredLang)
         voiceEngine.speak(
             text = responseText,
             languagePreference = speechProfile.languagePreference,
-            speechRate = speechProfile.speed,
+            speechRate = speechProfile.effectiveSpeed,
             preferredVoiceName = speechProfile.selectedVoiceId,
-            speechPitch = speechProfile.pitch,
+            speechPitch = speechProfile.effectivePitch,
             onStart = {
                 _activeStatus.value = "Speaking..."
             },

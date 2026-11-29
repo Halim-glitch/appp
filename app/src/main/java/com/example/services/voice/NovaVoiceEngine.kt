@@ -608,11 +608,8 @@ class NovaVoiceEngine(
     }
 
     private fun buildRecognitionIntent(languagePreference: String): Intent {
-        val primaryLocale = when (languagePreference) {
-            UserPreferences.LANG_HINDI -> "hi-IN"
-            UserPreferences.LANG_HINGLISH -> "en-IN"
-            else -> "en-IN"
-        }
+        val primaryLocale = com.example.core.preferences.LocalStudioSettings
+            .speechRecognizerLocaleFor(languagePreference)
         return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,

@@ -36,7 +36,7 @@ import kotlinx.coroutines.delay
 class DeviceControlToolExecutor(
     private val repository: DeviceControlRepository,
     private val appContext: Context? = null,
-    private val idempotencyGuard: ActionIdempotencyGuard = ActionIdempotencyGuard()
+    private val idempotencyGuard: ActionIdempotencyGuard = ActionIdempotencyGuard.GLOBAL
 ) : AiToolExecutor {
 
     override suspend fun executeTool(
@@ -215,12 +215,28 @@ class DeviceControlToolExecutor(
             )
         }
 
+        val prePkg = NovaAccessibilityService.currentForegroundPackage()
+        val dedupKey = ActionIdempotencyGuard.keyFor(
+            NovaDeviceTools.TOOL_CLICK_TEXT,
+            prePkg,
+            target,
+            occurrence?.toString().orEmpty()
+        )
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.UI_ACTION_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_CLICK_TEXT,
+                windowMs = ActionIdempotencyGuard.UI_ACTION_WINDOW_MS,
+                summary = "tapping '$target'"
+            )
+        }
+
         val res = NovaAccessibilityService.clickByTextOrDescription(
             query = target,
             occurrenceIndex = occurrence,
             allowSensitiveConfirmed = confirmedSensitive
         )
         if (res.success) {
+            idempotencyGuard.recordExecution(dedupKey)
             delay(650L)
         }
         val postPkg = NovaAccessibilityService.currentForegroundPackage()
@@ -271,8 +287,24 @@ class DeviceControlToolExecutor(
                 message = "Accessibility Service is required to type text automatically. Enable it in Tools → Permissions."
             )
         }
+        val prePkg = NovaAccessibilityService.currentForegroundPackage()
+        val dedupKey = ActionIdempotencyGuard.keyFor(
+            NovaDeviceTools.TOOL_INPUT_TEXT,
+            prePkg,
+            hint.orEmpty(),
+            text,
+            submit.toString()
+        )
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.UI_ACTION_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_INPUT_TEXT,
+                windowMs = ActionIdempotencyGuard.UI_ACTION_WINDOW_MS,
+                summary = "entering text into ${hint ?: "the active field"}"
+            )
+        }
         val res = NovaAccessibilityService.inputText(text = text, targetFieldHint = hint, autoClickSubmit = submit)
         if (res.success) {
+            idempotencyGuard.recordExecution(dedupKey)
             delay(500L)
         }
         return AiToolExecutionOutput(
@@ -302,8 +334,18 @@ class DeviceControlToolExecutor(
                 message = "Accessibility Service is required to scroll screens. Enable it in Tools → Permissions."
             )
         }
+        val prePkg = NovaAccessibilityService.currentForegroundPackage()
+        val dedupKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_SCROLL_SCREEN, prePkg, direction)
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.NAVIGATION_STEP_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_SCROLL_SCREEN,
+                windowMs = ActionIdempotencyGuard.NAVIGATION_STEP_WINDOW_MS,
+                summary = "scrolling $direction"
+            )
+        }
         val res = NovaAccessibilityService.scrollScreen(direction)
         if (res.success) {
+            idempotencyGuard.recordExecution(dedupKey)
             delay(550L)
         }
         return AiToolExecutionOutput(
@@ -324,8 +366,20 @@ class DeviceControlToolExecutor(
                 message = "Enable Accessibility Service in Tools → Permissions for hands-free navigation."
             )
         }
+        val prePkg = NovaAccessibilityService.currentForegroundPackage()
+        val dedupKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_GO_BACK, prePkg)
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.NAVIGATION_STEP_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_GO_BACK,
+                windowMs = ActionIdempotencyGuard.NAVIGATION_STEP_WINDOW_MS,
+                summary = "navigating back"
+            )
+        }
         val ok = NovaAccessibilityService.goBack()
-        if (ok) delay(450L)
+        if (ok) {
+            idempotencyGuard.recordExecution(dedupKey)
+            delay(450L)
+        }
         return AiToolExecutionOutput(
             toolName = NovaDeviceTools.TOOL_GO_BACK,
             success = ok,
@@ -343,8 +397,20 @@ class DeviceControlToolExecutor(
                 message = "Enable Accessibility Service in Tools → Permissions for hands-free Home navigation."
             )
         }
+        val prePkg = NovaAccessibilityService.currentForegroundPackage()
+        val dedupKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_GO_HOME, prePkg)
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.NAVIGATION_STEP_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_GO_HOME,
+                windowMs = ActionIdempotencyGuard.NAVIGATION_STEP_WINDOW_MS,
+                summary = "going to Home screen"
+            )
+        }
         val ok = NovaAccessibilityService.goHome()
-        if (ok) delay(450L)
+        if (ok) {
+            idempotencyGuard.recordExecution(dedupKey)
+            delay(450L)
+        }
         return AiToolExecutionOutput(
             toolName = NovaDeviceTools.TOOL_GO_HOME,
             success = ok,
@@ -362,8 +428,20 @@ class DeviceControlToolExecutor(
                 message = "Enable Accessibility Service in Tools → Permissions to open the notification shade."
             )
         }
+        val prePkg = NovaAccessibilityService.currentForegroundPackage()
+        val dedupKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_OPEN_NOTIFICATIONS, prePkg)
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.NAVIGATION_STEP_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_OPEN_NOTIFICATIONS,
+                windowMs = ActionIdempotencyGuard.NAVIGATION_STEP_WINDOW_MS,
+                summary = "opening notifications"
+            )
+        }
         val ok = NovaAccessibilityService.openNotificationsShade()
-        if (ok) delay(450L)
+        if (ok) {
+            idempotencyGuard.recordExecution(dedupKey)
+            delay(450L)
+        }
         return AiToolExecutionOutput(
             toolName = NovaDeviceTools.TOOL_OPEN_NOTIFICATIONS,
             success = ok,
@@ -381,8 +459,20 @@ class DeviceControlToolExecutor(
                 message = "Enable Accessibility Service in Tools → Permissions to open Quick Settings."
             )
         }
+        val prePkg = NovaAccessibilityService.currentForegroundPackage()
+        val dedupKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_OPEN_QUICK_SETTINGS, prePkg)
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.NAVIGATION_STEP_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_OPEN_QUICK_SETTINGS,
+                windowMs = ActionIdempotencyGuard.NAVIGATION_STEP_WINDOW_MS,
+                summary = "opening Quick Settings"
+            )
+        }
         val ok = NovaAccessibilityService.openQuickSettings()
-        if (ok) delay(450L)
+        if (ok) {
+            idempotencyGuard.recordExecution(dedupKey)
+            delay(450L)
+        }
         return AiToolExecutionOutput(
             toolName = NovaDeviceTools.TOOL_OPEN_QUICK_SETTINGS,
             success = ok,
@@ -408,7 +498,19 @@ class DeviceControlToolExecutor(
                 message = "Enable Accessibility Service in Tools → Permissions to take hands-free screenshots."
             )
         }
+        val prePkg = NovaAccessibilityService.currentForegroundPackage()
+        val dedupKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_TAKE_SCREENSHOT, prePkg)
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_TAKE_SCREENSHOT,
+                windowMs = ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS,
+                summary = "taking a screenshot"
+            )
+        }
         val ok = NovaAccessibilityService.takeScreenshot()
+        if (ok) {
+            idempotencyGuard.recordExecution(dedupKey)
+        }
         return AiToolExecutionOutput(
             toolName = NovaDeviceTools.TOOL_TAKE_SCREENSHOT,
             success = ok,
@@ -850,6 +952,25 @@ class DeviceControlToolExecutor(
             )
         }
 
+        // Guard multi-step YouTube search/play against duplicate retry/reconnect execution,
+        // while allowing an immediately following explicit subscribe confirmation to proceed.
+        val searchPlayKey = ActionIdempotencyGuard.keyFor(
+            NovaDeviceTools.TOOL_AUTOMATE_YOUTUBE,
+            "search_play",
+            query,
+            autoPlay.toString()
+        )
+        val isConfirmedSubscribeFollowUp = subscribe && subscribeConfirmed
+        if (!isConfirmedSubscribeFollowUp &&
+            idempotencyGuard.isDuplicate(searchPlayKey, ActionIdempotencyGuard.UI_ACTION_WINDOW_MS)
+        ) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_AUTOMATE_YOUTUBE,
+                windowMs = ActionIdempotencyGuard.UI_ACTION_WINDOW_MS,
+                summary = "opening YouTube for '$query'"
+            )
+        }
+
         val ctx = appContext
         val openedSearch = if (ctx != null) {
             try {
@@ -881,6 +1002,9 @@ class DeviceControlToolExecutor(
             if (fallback !is DeviceExecutionResult.Executed) {
                 return mapStandardResult(NovaDeviceTools.TOOL_AUTOMATE_YOUTUBE, fallback)
             }
+        }
+        if (!isConfirmedSubscribeFollowUp) {
+            idempotencyGuard.recordExecution(searchPlayKey)
         }
 
         if (!NovaAccessibilityService.isConnected()) {
@@ -917,38 +1041,46 @@ class DeviceControlToolExecutor(
 
         var playbackVerified = false
         if (autoPlay) {
-            // Find the best visible video result matching query words (excluding the search box text itself)
-            val resultCandidates = searchSnapshot?.clickableItems
-                .orEmpty()
-                .filter { label ->
-                    label.length >= 12 &&
-                        !label.equals(query, ignoreCase = true) &&
-                        !label.equals("Search", ignoreCase = true) &&
-                        !label.equals("Subscribe", ignoreCase = true) &&
-                        query.split(Regex("\\s+")).any { word ->
-                            word.length >= 3 && label.contains(word, ignoreCase = true)
-                        }
+            val playStepKey = ActionIdempotencyGuard.keyFor(
+                NovaDeviceTools.TOOL_AUTOMATE_YOUTUBE,
+                "autoplay_click",
+                query
+            )
+            if (!idempotencyGuard.isDuplicate(playStepKey, ActionIdempotencyGuard.UI_ACTION_WINDOW_MS)) {
+                // Find the best visible video result matching query words (excluding the search box text itself)
+                val resultCandidates = searchSnapshot?.clickableItems
+                    .orEmpty()
+                    .filter { label ->
+                        label.length >= 12 &&
+                            !label.equals(query, ignoreCase = true) &&
+                            !label.equals("Search", ignoreCase = true) &&
+                            !label.equals("Subscribe", ignoreCase = true) &&
+                            query.split(Regex("\\s+")).any { word ->
+                                word.length >= 3 && label.contains(word, ignoreCase = true)
+                            }
+                    }
+                val chosenVideoLabel = resultCandidates.firstOrNull()
+                val clicked = if (chosenVideoLabel != null) {
+                    NovaAccessibilityService.clickByTextOrDescription(
+                        query = chosenVideoLabel,
+                        occurrenceIndex = 0,
+                        allowSensitiveConfirmed = false
+                    )
+                } else {
+                    NovaAccessibilityService.clickByTextOrDescription(
+                        query = query,
+                        occurrenceIndex = 1,
+                        allowSensitiveConfirmed = false
+                    )
                 }
-            val chosenVideoLabel = resultCandidates.firstOrNull()
-            val clicked = if (chosenVideoLabel != null) {
-                NovaAccessibilityService.clickByTextOrDescription(
-                    query = chosenVideoLabel,
-                    occurrenceIndex = 0,
-                    allowSensitiveConfirmed = false
-                )
-            } else {
-                NovaAccessibilityService.clickByTextOrDescription(
-                    query = query,
-                    occurrenceIndex = 1,
-                    allowSensitiveConfirmed = false
-                )
-            }
-            if (clicked.success) {
-                delay(1600L)
-                playbackVerified = NovaAccessibilityService.hasVisibleTextMatching(
-                    "Pause video", "Play video", "Next video", "Previous video",
-                    "Enter full screen", "Share", "Like", "Comments", "Subscribe", "Subscribed"
-                )
+                if (clicked.success) {
+                    idempotencyGuard.recordExecution(playStepKey)
+                    delay(1600L)
+                    playbackVerified = NovaAccessibilityService.hasVisibleTextMatching(
+                        "Pause video", "Play video", "Next video", "Previous video",
+                        "Enter full screen", "Share", "Like", "Comments", "Subscribe", "Subscribed"
+                    )
+                }
             }
         }
 
@@ -974,17 +1106,22 @@ class DeviceControlToolExecutor(
         var subscribedVerified = false
         if (subscribe && subscribeConfirmed) {
             val subKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_AUTOMATE_YOUTUBE, "subscribe", query)
-            if (!idempotencyGuard.isDuplicate(subKey)) {
-                val subTap = NovaAccessibilityService.clickByTextOrDescription(
-                    query = "Subscribe",
-                    occurrenceIndex = 0,
-                    allowSensitiveConfirmed = true
+            if (idempotencyGuard.isDuplicate(subKey, ActionIdempotencyGuard.SENSITIVE_WINDOW_MS)) {
+                return duplicateBlockedOutput(
+                    toolName = NovaDeviceTools.TOOL_AUTOMATE_YOUTUBE,
+                    windowMs = ActionIdempotencyGuard.SENSITIVE_WINDOW_MS,
+                    summary = "subscribing to '$query'"
                 )
-                if (subTap.success) {
-                    idempotencyGuard.recordExecution(subKey)
-                    delay(800L)
-                    subscribedVerified = NovaAccessibilityService.hasVisibleTextMatching("Subscribed")
-                }
+            }
+            val subTap = NovaAccessibilityService.clickByTextOrDescription(
+                query = "Subscribe",
+                occurrenceIndex = 0,
+                allowSensitiveConfirmed = true
+            )
+            if (subTap.success) {
+                idempotencyGuard.recordExecution(subKey)
+                delay(800L)
+                subscribedVerified = NovaAccessibilityService.hasVisibleTextMatching("Subscribed")
             }
         }
 
@@ -1019,18 +1156,29 @@ class DeviceControlToolExecutor(
     }
 
     private suspend fun handleLockScreen(): AiToolExecutionOutput {
+        val dedupKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_LOCK_SCREEN)
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_LOCK_SCREEN,
+                windowMs = ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS,
+                summary = "locking the screen"
+            )
+        }
         val cmd = StructuredDeviceCommand(
             rawCommand = "lock_screen()",
             action = DeviceActionType.LOCK_SCREEN,
             target = "lock"
         )
         return when (val result = repository.processStructuredCommand(cmd, confirmed = true)) {
-            is DeviceExecutionResult.Executed -> AiToolExecutionOutput(
-                toolName = NovaDeviceTools.TOOL_LOCK_SCREEN,
-                success = true,
-                status = ToolExecutionStatus.EXECUTED,
-                message = result.message
-            )
+            is DeviceExecutionResult.Executed -> {
+                idempotencyGuard.recordExecution(dedupKey)
+                AiToolExecutionOutput(
+                    toolName = NovaDeviceTools.TOOL_LOCK_SCREEN,
+                    success = true,
+                    status = ToolExecutionStatus.EXECUTED,
+                    message = result.message
+                )
+            }
             is DeviceExecutionResult.PermissionRequired -> {
                 result.settingsTarget?.let { target ->
                     repository.openSettingsFallback(target, "Enable Screen Lock Permission")
@@ -1048,14 +1196,26 @@ class DeviceControlToolExecutor(
     }
 
     private suspend fun handleWakeScreen(): AiToolExecutionOutput {
+        val dedupKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_WAKE_SCREEN)
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_WAKE_SCREEN,
+                windowMs = ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS,
+                summary = "waking the screen"
+            )
+        }
         val cmd = StructuredDeviceCommand(
             rawCommand = "wake_screen()",
             action = DeviceActionType.WAKE_SCREEN,
             target = "wake"
         )
+        val result = repository.processStructuredCommand(cmd, confirmed = true)
+        if (result is DeviceExecutionResult.Executed) {
+            idempotencyGuard.recordExecution(dedupKey)
+        }
         return mapStandardResult(
             toolName = NovaDeviceTools.TOOL_WAKE_SCREEN,
-            result = repository.processStructuredCommand(cmd, confirmed = true)
+            result = result
         )
     }
 
@@ -1066,14 +1226,26 @@ class DeviceControlToolExecutor(
             false -> "off"
             null -> "toggle"
         }
+        val dedupKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_TOGGLE_FLASHLIGHT, target)
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_TOGGLE_FLASHLIGHT,
+                windowMs = ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS,
+                summary = "toggling flashlight ($target)"
+            )
+        }
         val cmd = StructuredDeviceCommand(
             rawCommand = "toggle_flashlight($target)",
             action = DeviceActionType.TOGGLE_FLASHLIGHT,
             target = target
         )
+        val result = repository.processStructuredCommand(cmd, confirmed = true)
+        if (result is DeviceExecutionResult.Executed) {
+            idempotencyGuard.recordExecution(dedupKey)
+        }
         return mapStandardResult(
             toolName = NovaDeviceTools.TOOL_TOGGLE_FLASHLIGHT,
-            result = repository.processStructuredCommand(cmd, confirmed = true),
+            result = result,
             extraData = mapOf("requested_state" to target)
         )
     }
@@ -1088,6 +1260,14 @@ class DeviceControlToolExecutor(
                 message = "Brightness percentage must be a number between 0 and 100."
             )
         }
+        val dedupKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_SET_BRIGHTNESS, percent.toString())
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_SET_BRIGHTNESS,
+                windowMs = ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS,
+                summary = "setting brightness to $percent%"
+            )
+        }
         val cmd = StructuredDeviceCommand(
             rawCommand = "set_brightness($percent%)",
             action = DeviceActionType.SET_BRIGHTNESS,
@@ -1095,13 +1275,16 @@ class DeviceControlToolExecutor(
             value = percent
         )
         return when (val result = repository.processStructuredCommand(cmd, confirmed = true)) {
-            is DeviceExecutionResult.Executed -> AiToolExecutionOutput(
-                toolName = NovaDeviceTools.TOOL_SET_BRIGHTNESS,
-                success = true,
-                status = ToolExecutionStatus.EXECUTED,
-                message = result.message,
-                data = mapOf("brightness_percent" to percent.toString())
-            )
+            is DeviceExecutionResult.Executed -> {
+                idempotencyGuard.recordExecution(dedupKey)
+                AiToolExecutionOutput(
+                    toolName = NovaDeviceTools.TOOL_SET_BRIGHTNESS,
+                    success = true,
+                    status = ToolExecutionStatus.EXECUTED,
+                    message = result.message,
+                    data = mapOf("brightness_percent" to percent.toString())
+                )
+            }
             is DeviceExecutionResult.PermissionRequired -> {
                 result.settingsTarget?.let { target ->
                     repository.openSettingsFallback(target, "Grant Modify System Settings")
@@ -1167,9 +1350,30 @@ class DeviceControlToolExecutor(
                 message = "Specify either direction ('up', 'down', 'mute') or percent (0-100)."
             )
         }
+        val dedupKey = ActionIdempotencyGuard.keyFor(
+            NovaDeviceTools.TOOL_ADJUST_VOLUME,
+            if (isRing) "ring" else "media",
+            percent?.toString() ?: direction
+        )
+        val dedupWindow = if (percent != null) {
+            ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS
+        } else {
+            ActionIdempotencyGuard.NAVIGATION_STEP_WINDOW_MS
+        }
+        if (idempotencyGuard.isDuplicate(dedupKey, dedupWindow)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_ADJUST_VOLUME,
+                windowMs = dedupWindow,
+                summary = "adjusting volume"
+            )
+        }
+        val result = repository.processStructuredCommand(cmd, confirmed = true)
+        if (result is DeviceExecutionResult.Executed) {
+            idempotencyGuard.recordExecution(dedupKey)
+        }
         return mapStandardResult(
             toolName = NovaDeviceTools.TOOL_ADJUST_VOLUME,
-            result = repository.processStructuredCommand(cmd, confirmed = true),
+            result = result,
             extraData = mapOf("stream" to if (isRing) "ring" else "media")
         )
     }
@@ -1181,6 +1385,14 @@ class DeviceControlToolExecutor(
             false -> "turn Wi-Fi off"
             null -> "toggle Wi-Fi"
         }
+        val dedupKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_TOGGLE_WIFI, enable?.toString() ?: "toggle")
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_TOGGLE_WIFI,
+                windowMs = ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS,
+                summary = "opening Wi-Fi panel"
+            )
+        }
         val panelCmd = StructuredDeviceCommand(
             rawCommand = "toggle_wifi($enable)",
             action = DeviceActionType.OPEN_SETTINGS,
@@ -1191,6 +1403,7 @@ class DeviceControlToolExecutor(
             result = repository.processStructuredCommand(panelCmd.copy(target = "wifi"), confirmed = true)
         }
         return if (result is DeviceExecutionResult.Executed) {
+            idempotencyGuard.recordExecution(dedupKey)
             AiToolExecutionOutput(
                 toolName = NovaDeviceTools.TOOL_TOGGLE_WIFI,
                 success = true,
@@ -1210,6 +1423,14 @@ class DeviceControlToolExecutor(
             false -> "turn Bluetooth off"
             null -> "toggle Bluetooth"
         }
+        val dedupKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_TOGGLE_BLUETOOTH, enable?.toString() ?: "toggle")
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_TOGGLE_BLUETOOTH,
+                windowMs = ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS,
+                summary = "opening Bluetooth Settings"
+            )
+        }
         val cmd = StructuredDeviceCommand(
             rawCommand = "toggle_bluetooth($enable)",
             action = DeviceActionType.OPEN_SETTINGS,
@@ -1217,6 +1438,7 @@ class DeviceControlToolExecutor(
         )
         val result = repository.processStructuredCommand(cmd, confirmed = true)
         return if (result is DeviceExecutionResult.Executed) {
+            idempotencyGuard.recordExecution(dedupKey)
             AiToolExecutionOutput(
                 toolName = NovaDeviceTools.TOOL_TOGGLE_BLUETOOTH,
                 success = true,
@@ -1236,6 +1458,14 @@ class DeviceControlToolExecutor(
             false -> "turn Airplane Mode off"
             null -> "toggle Airplane Mode"
         }
+        val dedupKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_TOGGLE_AIRPLANE_MODE, enable?.toString() ?: "toggle")
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_TOGGLE_AIRPLANE_MODE,
+                windowMs = ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS,
+                summary = "opening Airplane Mode Settings"
+            )
+        }
         val cmd = StructuredDeviceCommand(
             rawCommand = "toggle_airplane_mode($enable)",
             action = DeviceActionType.OPEN_SETTINGS,
@@ -1243,6 +1473,7 @@ class DeviceControlToolExecutor(
         )
         val result = repository.processStructuredCommand(cmd, confirmed = true)
         return if (result is DeviceExecutionResult.Executed) {
+            idempotencyGuard.recordExecution(dedupKey)
             AiToolExecutionOutput(
                 toolName = NovaDeviceTools.TOOL_TOGGLE_AIRPLANE_MODE,
                 success = true,
@@ -1325,6 +1556,14 @@ class DeviceControlToolExecutor(
             )
         }
         val normalized = rawApp.lowercase()
+        val dedupKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_OPEN_APP, normalized)
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_OPEN_APP,
+                windowMs = ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS,
+                summary = "opening $rawApp"
+            )
+        }
         val cmd = when {
             normalized == "camera" -> StructuredDeviceCommand(
                 rawCommand = "open_app(camera)",
@@ -1355,6 +1594,7 @@ class DeviceControlToolExecutor(
         val res = repository.processStructuredCommand(cmd, confirmed = true)
         var verifiedPkg = ""
         if (res is DeviceExecutionResult.Executed) {
+            idempotencyGuard.recordExecution(dedupKey)
             delay(850L)
             if (NovaAccessibilityService.isConnected()) {
                 verifiedPkg = NovaAccessibilityService.currentForegroundPackage()
@@ -1371,27 +1611,51 @@ class DeviceControlToolExecutor(
     }
 
     private suspend fun handleOpenCamera(): AiToolExecutionOutput {
+        val dedupKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_OPEN_CAMERA)
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_OPEN_CAMERA,
+                windowMs = ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS,
+                summary = "opening Camera"
+            )
+        }
         val cmd = StructuredDeviceCommand(
             rawCommand = "open_camera()",
             action = DeviceActionType.OPEN_CAMERA,
             target = "camera"
         )
+        val result = repository.processStructuredCommand(cmd, confirmed = true)
+        if (result is DeviceExecutionResult.Executed) {
+            idempotencyGuard.recordExecution(dedupKey)
+        }
         return mapStandardResult(
             toolName = NovaDeviceTools.TOOL_OPEN_CAMERA,
-            result = repository.processStructuredCommand(cmd, confirmed = true)
+            result = result
         )
     }
 
     private suspend fun handleOpenSettings(args: Map<String, Any?>): AiToolExecutionOutput {
         val target = args["target"]?.toString()?.trim()?.lowercase().orEmpty().ifBlank { "main" }
+        val dedupKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_OPEN_SETTINGS, target)
+        if (idempotencyGuard.isDuplicate(dedupKey, ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS)) {
+            return duplicateBlockedOutput(
+                toolName = NovaDeviceTools.TOOL_OPEN_SETTINGS,
+                windowMs = ActionIdempotencyGuard.DEVICE_ACTION_WINDOW_MS,
+                summary = "opening $target settings"
+            )
+        }
         val cmd = StructuredDeviceCommand(
             rawCommand = "open_settings($target)",
             action = DeviceActionType.OPEN_SETTINGS,
             target = target
         )
+        val result = repository.processStructuredCommand(cmd, confirmed = true)
+        if (result is DeviceExecutionResult.Executed) {
+            idempotencyGuard.recordExecution(dedupKey)
+        }
         return mapStandardResult(
             toolName = NovaDeviceTools.TOOL_OPEN_SETTINGS,
-            result = repository.processStructuredCommand(cmd, confirmed = true),
+            result = result,
             extraData = mapOf("target" to target)
         )
     }
@@ -1607,6 +1871,24 @@ class DeviceControlToolExecutor(
             status = ToolExecutionStatus.CONFIRMATION_REQUIRED,
             message = result.description,
             data = extraData
+        )
+    }
+
+    private fun duplicateBlockedOutput(
+        toolName: String,
+        windowMs: Long,
+        summary: String
+    ): AiToolExecutionOutput {
+        val seconds = ((windowMs + 500L) / 1000L).coerceAtLeast(1L)
+        return AiToolExecutionOutput(
+            toolName = toolName,
+            success = false,
+            status = ToolExecutionStatus.CANCELLED,
+            message = "Prevented duplicate action ($summary) within ${seconds}s to avoid accidental retry side effects.",
+            data = mapOf(
+                "idempotency_blocked" to "true",
+                "window_ms" to windowMs.toString()
+            )
         )
     }
 
