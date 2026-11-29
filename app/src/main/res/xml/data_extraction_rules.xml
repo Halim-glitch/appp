@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <!-- Exclude hardware-bound Keystore encrypted API key vault from cloud backup -->
+        <exclude domain="sharedpref" path="nova_gemini_keystore_vault.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <!-- Exclude hardware-bound Keystore encrypted API key vault from device transfer -->
+        <exclude domain="sharedpref" path="nova_gemini_keystore_vault.xml" />
+    </device-transfer>
+</data-extraction-rules>

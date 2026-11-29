@@ -1,0 +1,322 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile for Nova AI. Never stores secret API keys.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name (1-80 chars)"
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address (3-254 chars)"
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional profile avatar URL (max 500 chars)"
+        },
+        "planTier": {
+          "type": "string",
+          "enum": ["free", "pro", "ultra"],
+          "description": "Current subscription tier; client creation locked to free and backend-only for upgrades"
+        },
+        "onboardingComplete": {
+          "type": "boolean",
+          "description": "Whether the user has completed Nova AI onboarding"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "email",
+        "planTier",
+        "onboardingComplete",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Per-user assistant behavior, voice, visual, and privacy preferences. Never stores secret API keys.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "voiceEnabled": { "type": "boolean" },
+        "hapticsEnabled": { "type": "boolean" },
+        "ambientOrbEffects": { "type": "boolean" },
+        "wakeWordEnabled": { "type": "boolean" },
+        "voiceSpeed": { "type": "number" },
+        "preferredModel": {
+          "type": "string",
+          "enum": ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-argon"]
+        },
+        "privacyAnalyticsEnabled": { "type": "boolean" },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["en-US", "hi-IN", "hinglish"]
+        },
+        "assistantName": { "type": "string" },
+        "responseStyle": {
+          "type": "string",
+          "enum": ["concise", "balanced", "detailed", "creative"]
+        },
+        "voiceName": { "type": "string" },
+        "memoryEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "voiceEnabled",
+        "hapticsEnabled",
+        "ambientOrbEffects",
+        "wakeWordEnabled",
+        "voiceSpeed",
+        "preferredModel",
+        "privacyAnalyticsEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "A user-owned Nova AI conversation thread.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "preview": { "type": "string" },
+        "mode": { "type": "string", "enum": ["chat", "voice", "tools"] },
+        "pinned": { "type": "boolean" },
+        "messageCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "preview", "mode", "pinned", "messageCount", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "An immutable user or assistant message belonging to a ChatSession.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "role": { "type": "string", "enum": ["user", "assistant", "system"] },
+        "content": { "type": "string" },
+        "inputSource": { "type": "string", "enum": ["text", "voice"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "sessionId", "role", "content", "inputSource", "createdAt"]
+    },
+    "DeviceActionRecord": {
+      "title": "DeviceActionRecord",
+      "description": "User-scoped audit record of an Android device command executed via Nova AI.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "command": { "type": "string" },
+        "parsedIntent": { "type": "string" },
+        "actionAttempted": {
+          "type": "string",
+          "enum": [
+            "open_settings", "get_brightness", "set_brightness",
+            "adjust_volume", "set_volume", "media_control",
+            "open_app", "open_camera", "open_dialer", "open_messaging",
+            "get_battery_status", "get_date_time", "get_device_info",
+            "get_storage_info", "unsupported"
+          ]
+        },
+        "resultStatus": {
+          "type": "string",
+          "enum": ["success", "needs_confirmation", "permission_required", "unsupported", "failed", "cancelled"]
+        },
+        "resultSummary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "command", "parsedIntent", "actionAttempted", "resultStatus", "resultSummary", "createdAt"]
+    },
+    "SubscriptionProduct": {
+      "title": "SubscriptionProduct",
+      "description": "Admin-configurable subscription plan catalog synced with Google Play Billing SKUs. Never hardcoded across UI.",
+      "type": "object",
+      "properties": {
+        "planTier": { "type": "string", "enum": ["free", "pro", "ultra"] },
+        "displayName": { "type": "string" },
+        "tagline": { "type": "string" },
+        "playProductId": { "type": "string" },
+        "basePlanId": { "type": "string" },
+        "fallbackPriceLabel": { "type": "string" },
+        "priceAmountMicros": { "type": "integer" },
+        "currencyCode": { "type": "string" },
+        "billingPeriod": { "type": "string", "enum": ["free", "monthly", "yearly"] },
+        "badge": { "type": "string" },
+        "features": { "type": "array", "items": { "type": "string" } },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "planTier", "displayName", "tagline", "playProductId", "basePlanId",
+        "fallbackPriceLabel", "priceAmountMicros", "currencyCode", "billingPeriod",
+        "features", "active", "sortOrder", "updatedAt"
+      ]
+    },
+    "SubscriptionEntitlement": {
+      "title": "SubscriptionEntitlement",
+      "description": "Backend-verified user subscription entitlement. Users may read their own document; only backend Admin SDK may write.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "planTier": { "type": "string", "enum": ["free", "pro", "ultra"] },
+        "status": {
+          "type": "string",
+          "enum": ["free", "active", "cancelled", "grace_period", "on_hold", "paused", "expired"]
+        },
+        "productId": { "type": "string" },
+        "autoRenewing": { "type": "boolean" },
+        "verifiedByBackend": { "type": "boolean" },
+        "currentPeriodStart": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "cancelledAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "planTier", "status", "autoRenewing", "verifiedByBackend", "updatedAt"]
+    },
+    "PurchaseRecord": {
+      "title": "PurchaseRecord",
+      "description": "Backend-verified Google Play Billing purchase audit record. Never stores card/PCI data; client writes strictly denied.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "orderId": { "type": "string" },
+        "productId": { "type": "string" },
+        "planTier": { "type": "string", "enum": ["pro", "ultra"] },
+        "priceAmountMicros": { "type": "integer" },
+        "currencyCode": { "type": "string" },
+        "purchaseState": {
+          "type": "string",
+          "enum": ["verified", "pending", "cancelled", "refunded", "expired"]
+        },
+        "verifiedByBackend": { "type": "boolean" },
+        "purchasedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "orderId", "productId", "planTier", "priceAmountMicros",
+        "currencyCode", "purchaseState", "verifiedByBackend", "purchasedAt"
+      ]
+    },
+    "UsageLimitConfig": {
+      "title": "UsageLimitConfig",
+      "description": "Admin-configurable quota thresholds per subscription tier.",
+      "type": "object",
+      "properties": {
+        "planTier": { "type": "string", "enum": ["free", "pro", "ultra"] },
+        "dailyAiMessages": { "type": "integer" },
+        "monthlyAiMessages": { "type": "integer" },
+        "dailyVoiceRequests": { "type": "integer" },
+        "maxHistorySessions": { "type": "integer" },
+        "allowedModels": { "type": "array", "items": { "type": "string" } },
+        "priorityProcessing": { "type": "boolean" },
+        "premiumVoiceEnabled": { "type": "boolean" },
+        "extendedPersonalizationEnabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "planTier", "dailyAiMessages", "monthlyAiMessages", "dailyVoiceRequests",
+        "maxHistorySessions", "allowedModels", "priorityProcessing",
+        "premiumVoiceEnabled", "extendedPersonalizationEnabled", "updatedAt"
+      ]
+    },
+    "UsageRecord": {
+      "title": "UsageRecord",
+      "description": "Immutable per-interaction usage telemetry for daily/monthly quota tracking and admin analytics.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "usageType": { "type": "string", "enum": ["ai_message", "voice_request"] },
+        "modelId": { "type": "string" },
+        "planTier": { "type": "string", "enum": ["free", "pro", "ultra"] },
+        "dayKey": { "type": "string" },
+        "monthKey": { "type": "string" },
+        "tokenEstimate": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "usageType", "modelId", "planTier", "dayKey", "monthKey", "tokenEstimate", "createdAt"]
+    },
+    "FeatureFlagConfig": {
+      "title": "FeatureFlagConfig",
+      "description": "Admin-managed feature toggles and minimum tier gates.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "minimumTier": { "type": "string", "enum": ["free", "pro", "ultra"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "description", "enabled", "minimumTier", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles keyed by Firebase Auth UID (admins may read for user analytics)"
+    },
+    "/user_preferences/{userId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Private assistant and privacy preferences keyed by Firebase Auth UID"
+    },
+    "/chat_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ChatSession" },
+      "description": "User-owned conversation sessions scoped by userId"
+    },
+    "/chat_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "User-owned conversation messages linked to a ChatSession"
+    },
+    "/device_action_history/{recordId}": {
+      "schema": { "$ref": "#/entities/DeviceActionRecord" },
+      "description": "User-owned sanitized Android device action history scoped by userId"
+    },
+    "/subscription_products/{productId}": {
+      "schema": { "$ref": "#/entities/SubscriptionProduct" },
+      "description": "Admin-configurable subscription plan catalog"
+    },
+    "/subscription_entitlements/{userId}": {
+      "schema": { "$ref": "#/entities/SubscriptionEntitlement" },
+      "description": "Backend-verified user subscription entitlement (read-only for owner, read-only for admin, backend Admin SDK writes only)"
+    },
+    "/purchase_records/{recordId}": {
+      "schema": { "$ref": "#/entities/PurchaseRecord" },
+      "description": "Backend-verified Google Play Billing purchase records (read-only for owner/admin, backend Admin SDK writes only)"
+    },
+    "/usage_limits/{planTier}": {
+      "schema": { "$ref": "#/entities/UsageLimitConfig" },
+      "description": "Admin-configurable quota thresholds per subscription tier"
+    },
+    "/usage_records/{recordId}": {
+      "schema": { "$ref": "#/entities/UsageRecord" },
+      "description": "Immutable daily/monthly AI and voice usage logs"
+    },
+    "/feature_flags/{flagId}": {
+      "schema": { "$ref": "#/entities/FeatureFlagConfig" },
+      "description": "Admin-managed feature flags and tier gates"
+    }
+  }
+}

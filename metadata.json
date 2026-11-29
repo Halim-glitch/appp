@@ -1,0 +1,6 @@
+{
+  "name": "Nova AI",
+  "description": "Futuristic personal AI assistant with 3D orb, live Gemini streaming chat, voice STT/TTS, Android device control, privacy & permissions dashboard, Play Billing subscriptions, and RBAC admin panel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

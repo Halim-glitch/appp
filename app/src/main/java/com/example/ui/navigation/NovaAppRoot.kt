@@ -1,0 +1,528 @@
+package com.example.ui.navigation
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.R
+import com.example.core.firebase.authStateFlow
+import com.example.core.firebase.signOutUser
+import com.example.core.preferences.LocalNovaPreferencesStore
+import com.example.core.preferences.LocalStudioSettings
+import com.example.core.preferences.OnboardingPreferencesStore
+import com.example.data.repository.ChatRepository
+import com.example.data.repository.UserRepository
+import com.example.services.admin.AdminRepository
+import com.example.services.ai.DeviceControlToolExecutor
+import com.example.services.ai.HttpsDirectGeminiApiClient
+import com.example.services.ai.NovaAiOrchestrator
+import com.example.services.ai.UserApiKeySecureVault
+import com.example.services.ai.UserGeminiKeyRepository
+import com.example.services.ai.UserKeyGeminiService
+import com.example.services.device.DeviceActionExecutor
+import com.example.services.device.DeviceActionHistory
+import com.example.services.device.DeviceActionValidator
+import com.example.services.device.DeviceCapabilityManager
+import com.example.services.device.DeviceControlRepository
+import com.example.services.device.PermissionManager
+import com.example.services.device.VoiceCommandParser
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import com.example.services.subscription.CloudFunctionPurchaseVerificationGateway
+import com.example.services.subscription.PlayBillingService
+import com.example.services.subscription.SubscriptionManager
+import com.example.services.subscription.SubscriptionRepository
+import com.example.services.voice.NovaVoiceEngine
+import com.example.services.voice.VoiceAssistantForegroundService
+import com.example.ui.admin.AdminDashboardScreen
+import com.example.ui.admin.AdminViewModel
+import com.example.ui.apikeys.GeminiApiKeysScreen
+import com.example.ui.apikeys.GeminiApiKeysViewModel
+import com.example.ui.auth.AuthScreen
+import com.example.ui.chat.ChatScreen
+import com.example.ui.chat.ChatViewModel
+import com.example.ui.components.AmbientAuroraBackground
+import com.example.ui.components.NovaBottomBar
+import com.example.ui.components.NovaLoadingState
+import com.example.ui.components.NovaNavigationRail
+import com.example.ui.home.HomeScreen
+import com.example.ui.home.HomeViewModel
+import com.example.ui.onboarding.OnboardingScreen
+import com.example.ui.profile.ProfileScreen
+import com.example.ui.profile.ProfileViewModel
+import com.example.ui.subscription.SubscriptionScreen
+import com.example.ui.subscription.SubscriptionViewModel
+import com.example.ui.tools.DeviceControlViewModel
+import com.example.ui.tools.ToolsScreen
+import com.example.ui.tools.ToolsSectionTab
+import com.example.ui.voice.VoiceScreen
+import com.example.ui.voice.VoiceViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
+
+@Composable
+fun NovaAppRoot() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val onboardingStore = remember(context) { OnboardingPreferencesStore(context.applicationContext) }
+    val onboardingCompleted by onboardingStore.hasCompletedOnboarding
+        .collectAsStateWithLifecycle(initialValue = null)
+
+    val currentUser by Firebase.auth.authStateFlow()
+        .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+
+    var pendingRegistrationName by remember { mutableStateOf<String?>(null) }
+
+    when {
+        onboardingCompleted == null -> {
+            AmbientAuroraBackground {
+                NovaLoadingState(
+                    message = "Initializing Nova Core…",
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            }
+        }
+
+        onboardingCompleted == false && currentUser == null -> {
+            OnboardingScreen(
+                onFinished = {
+                    scope.launch { onboardingStore.markOnboardingCompleted() }
+                }
+            )
+        }
+
+        currentUser == null -> {
+            AuthScreen(
+                onAuthSuccess = { preferredName ->
+                    pendingRegistrationName = preferredName
+                }
+            )
+        }
+
+        else -> {
+            val user = currentUser!!
+            key(user.uid) {
+                AuthenticatedNovaShell(
+                    firebaseUser = user,
+                    pendingDisplayName = pendingRegistrationName,
+                    onConsumePendingName = { pendingRegistrationName = null }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedNovaShell(
+    firebaseUser: FirebaseUser,
+    pendingDisplayName: String?,
+    onConsumePendingName: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val currentUserId = firebaseUser.uid
+
+    // Bootstrap private users/{uid} and user_preferences/{uid} documents on first sign-in
+    LaunchedEffect(currentUserId, pendingDisplayName) {
+        val db = FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+        val userRepo = UserRepository(db)
+        userRepo.ensureUserInitialized(
+            firebaseUser = firebaseUser,
+            preferredDisplayName = pendingDisplayName
+        )
+        if (pendingDisplayName != null) {
+            onConsumePendingName()
+        }
+    }
+
+    val deviceControlRepository = remember(context, currentUserId) {
+        val appCtx = context.applicationContext
+        val db = FirebaseFirestore.getInstance(appCtx.getString(R.string.firestore_database_id))
+        val capabilityManager = DeviceCapabilityManager(appCtx)
+        val permissionManager = PermissionManager(appCtx)
+        DeviceControlRepository(
+            capabilityManager = capabilityManager,
+            permissionManager = permissionManager,
+            parser = VoiceCommandParser(enableGeminiFallback = true),
+            validator = DeviceActionValidator(),
+            executor = DeviceActionExecutor(appCtx, capabilityManager, permissionManager),
+            history = DeviceActionHistory(db)
+        )
+    }
+
+    val deviceToolExecutor = remember(deviceControlRepository) {
+        DeviceControlToolExecutor(deviceControlRepository)
+    }
+
+    val userKeyRepository = remember(context) {
+        val appCtx = context.applicationContext
+        val directClient = HttpsDirectGeminiApiClient()
+        UserGeminiKeyRepository(
+            vault = UserApiKeySecureVault(appCtx),
+            apiClient = directClient
+        )
+    }
+
+    val aiOrchestrator = remember(context, userKeyRepository, deviceToolExecutor) {
+        val directClient = HttpsDirectGeminiApiClient()
+        NovaAiOrchestrator(
+            context = context.applicationContext,
+            toolExecutor = deviceToolExecutor,
+            userKeyRepository = userKeyRepository,
+            userKeyService = UserKeyGeminiService(
+                keyRepository = userKeyRepository,
+                apiClient = directClient,
+                toolExecutor = deviceToolExecutor
+            )
+        )
+    }
+
+    val subscriptionManager = remember(context, currentUserId) {
+        val appCtx = context.applicationContext
+        val db = FirebaseFirestore.getInstance(appCtx.getString(R.string.firestore_database_id))
+        SubscriptionManager(
+            repository = SubscriptionRepository(db),
+            userIdProvider = { Firebase.auth.currentUser?.uid },
+            unlimitedModeEnabled = SubscriptionManager.DEFAULT_UNLIMITED_MODE_ENABLED
+        ).also { it.startObserving(currentUserId) }
+    }
+
+    val localStudioStore = remember(context) {
+        LocalNovaPreferencesStore(context.applicationContext)
+    }
+
+    val verificationGateway = remember {
+        CloudFunctionPurchaseVerificationGateway(verifyEndpointUrl = "")
+    }
+
+    val voiceEngine = remember(context, currentUserId, userKeyRepository) {
+        NovaVoiceEngine(context.applicationContext, userKeyRepository)
+    }
+
+    val playBillingService = remember(context, currentUserId) {
+        PlayBillingService(
+            context = context.applicationContext,
+            verificationGateway = verificationGateway
+        )
+    }
+
+    DisposableEffect(currentUserId) {
+        onDispose {
+            voiceEngine.release()
+            playBillingService.endConnection()
+            subscriptionManager.close()
+        }
+    }
+
+    val usageSummary by subscriptionManager.usageSummary.collectAsStateWithLifecycle()
+    val apiKeysDashboard by userKeyRepository.dashboard.collectAsStateWithLifecycle()
+    val studioSettings by localStudioStore.studioSettings
+        .collectAsStateWithLifecycle(initialValue = LocalStudioSettings())
+
+    LaunchedEffect(studioSettings.backgroundHandsFreeEnabled) {
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (studioSettings.backgroundHandsFreeEnabled && hasMic) {
+            VoiceAssistantForegroundService.start(context)
+        } else if (!studioSettings.backgroundHandsFreeEnabled) {
+            VoiceAssistantForegroundService.stop(context)
+        }
+    }
+
+    val homeViewModel: HomeViewModel = viewModel(
+        key = "home_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                HomeViewModel(UserRepository(db), ChatRepository(db), currentUserId)
+            }
+        }
+    )
+
+    val chatViewModel: ChatViewModel = viewModel(
+        key = "chat_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                ChatViewModel(
+                    chatRepository = ChatRepository(db),
+                    userRepository = UserRepository(db),
+                    aiOrchestrator = aiOrchestrator,
+                    currentUserId = currentUserId,
+                    subscriptionManager = subscriptionManager,
+                    voiceEngine = voiceEngine,
+                    localStudioStore = localStudioStore
+                )
+            }
+        }
+    )
+
+    val voiceViewModel: VoiceViewModel = viewModel(
+        key = "voice_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                VoiceViewModel(
+                    userRepository = UserRepository(db),
+                    chatRepository = ChatRepository(db),
+                    aiOrchestrator = aiOrchestrator,
+                    voiceEngine = voiceEngine,
+                    deviceControlRepository = deviceControlRepository,
+                    currentUserId = currentUserId,
+                    subscriptionManager = subscriptionManager,
+                    localStudioStore = localStudioStore
+                )
+            }
+        }
+    )
+
+    val deviceControlViewModel: DeviceControlViewModel = viewModel(
+        key = "device_control_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                DeviceControlViewModel(
+                    repository = deviceControlRepository,
+                    currentUserId = currentUserId
+                )
+            }
+        }
+    )
+
+    val profileViewModel: ProfileViewModel = viewModel(
+        key = "profile_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                ProfileViewModel(
+                    userRepository = UserRepository(db),
+                    chatRepository = ChatRepository(db),
+                    voiceEngine = voiceEngine,
+                    currentUserId = currentUserId,
+                    localStudioStore = localStudioStore
+                )
+            }
+        }
+    )
+
+    val subscriptionViewModel: SubscriptionViewModel = viewModel(
+        key = "subscription_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                SubscriptionViewModel(
+                    subscriptionManager = subscriptionManager,
+                    playBillingService = playBillingService,
+                    currentUserId = currentUserId
+                )
+            }
+        }
+    )
+
+    val adminViewModel: AdminViewModel = viewModel(
+        key = "admin_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                AdminViewModel(
+                    adminRepository = AdminRepository(
+                        db = db,
+                        keyPoolManager = aiOrchestrator.backendGateway.keyPoolManager,
+                        billingBackendConfigured = verificationGateway.isBackendConfigured
+                    )
+                )
+            }
+        }
+    )
+
+    val geminiApiKeysViewModel: GeminiApiKeysViewModel = viewModel(
+        key = "gemini_api_keys_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                GeminiApiKeysViewModel(keyRepository = userKeyRepository)
+            }
+        }
+    )
+
+    val navController = rememberNavController()
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStackEntry?.destination?.route ?: NovaRoutes.HOME
+    var pendingChatSessionId by remember { mutableStateOf<String?>(null) }
+    var pendingToolsTab by remember { mutableStateOf<ToolsSectionTab?>(null) }
+
+    val isFullScreenOverlayRoute = currentRoute == NovaRoutes.SUBSCRIPTIONS ||
+        currentRoute == NovaRoutes.ADMIN ||
+        currentRoute == NovaRoutes.GEMINI_API_KEYS
+
+    val navigateToRoute: (String) -> Unit = { route ->
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    val openDetailRoute: (String) -> Unit = { route ->
+        navController.navigate(route) {
+            launchSingleTop = true
+        }
+    }
+
+    AmbientAuroraBackground {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useNavigationRail = maxWidth >= 700.dp
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (useNavigationRail && !isFullScreenOverlayRoute) {
+                    NovaNavigationRail(
+                        currentRoute = currentRoute,
+                        onNavigate = { dest -> navigateToRoute(dest.route) }
+                    )
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = NovaRoutes.HOME,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        composable(NovaRoutes.HOME) {
+                            HomeScreen(
+                                viewModel = homeViewModel,
+                                onOpenChat = { sessionId ->
+                                    pendingChatSessionId = sessionId
+                                    navigateToRoute(NovaRoutes.CHAT)
+                                },
+                                onOpenVoice = { navigateToRoute(NovaRoutes.VOICE) },
+                                onOpenTools = { navigateToRoute(NovaRoutes.TOOLS) },
+                                usageSummary = usageSummary,
+                                visualCoreMode = studioSettings.visualCoreMode,
+                                brandName = studioSettings.resolvedBrandName,
+                                assistantCallsign = studioSettings.resolvedCallsign,
+                                onOpenSubscriptions = { openDetailRoute(NovaRoutes.SUBSCRIPTIONS) }
+                            )
+                        }
+
+                        composable(NovaRoutes.CHAT) {
+                            ChatScreen(
+                                viewModel = chatViewModel,
+                                initialSessionId = pendingChatSessionId,
+                                onInitialSessionConsumed = { pendingChatSessionId = null },
+                                onOpenSubscriptions = { openDetailRoute(NovaRoutes.SUBSCRIPTIONS) }
+                            )
+                        }
+
+                        composable(NovaRoutes.VOICE) {
+                            VoiceScreen(
+                                viewModel = voiceViewModel,
+                                visualCoreMode = studioSettings.visualCoreMode,
+                                onOpenSubscriptions = { openDetailRoute(NovaRoutes.SUBSCRIPTIONS) }
+                            )
+                        }
+
+                        composable(NovaRoutes.TOOLS) {
+                            ToolsScreen(
+                                deviceControlViewModel = deviceControlViewModel,
+                                keyPoolManager = aiOrchestrator.backendGateway.keyPoolManager,
+                                onOpenChat = { navigateToRoute(NovaRoutes.CHAT) },
+                                onOpenVoice = { navigateToRoute(NovaRoutes.VOICE) },
+                                onOpenProfile = { navigateToRoute(NovaRoutes.PROFILE) },
+                                onOpenSubscriptions = { openDetailRoute(NovaRoutes.SUBSCRIPTIONS) },
+                                initialTab = pendingToolsTab,
+                                onInitialTabConsumed = { pendingToolsTab = null }
+                            )
+                        }
+
+                        composable(NovaRoutes.PROFILE) {
+                            ProfileScreen(
+                                viewModel = profileViewModel,
+                                onSignOut = {
+                                    signOutUser(
+                                        credentialManager = credentialManager,
+                                        scope = scope
+                                    )
+                                },
+                                usageSummary = usageSummary,
+                                apiKeysDashboard = apiKeysDashboard,
+                                onOpenSubscriptions = { openDetailRoute(NovaRoutes.SUBSCRIPTIONS) },
+                                onOpenAdminDashboard = { openDetailRoute(NovaRoutes.ADMIN) },
+                                onOpenPermissionsDashboard = {
+                                    pendingToolsTab = ToolsSectionTab.PERMISSIONS
+                                    navigateToRoute(NovaRoutes.TOOLS)
+                                },
+                                onOpenGeminiApiKeys = { openDetailRoute(NovaRoutes.GEMINI_API_KEYS) }
+                            )
+                        }
+
+                        composable(NovaRoutes.SUBSCRIPTIONS) {
+                            SubscriptionScreen(
+                                viewModel = subscriptionViewModel,
+                                onNavigateBack = { navController.popBackStack() }
+                            )
+                        }
+
+                        composable(NovaRoutes.ADMIN) {
+                            AdminDashboardScreen(
+                                viewModel = adminViewModel,
+                                onNavigateBack = { navController.popBackStack() }
+                            )
+                        }
+
+                        composable(NovaRoutes.GEMINI_API_KEYS) {
+                            GeminiApiKeysScreen(
+                                viewModel = geminiApiKeysViewModel,
+                                onNavigateBack = { navController.popBackStack() }
+                            )
+                        }
+                    }
+
+                    if (!useNavigationRail && !isFullScreenOverlayRoute) {
+                        NovaBottomBar(
+                            currentRoute = currentRoute,
+                            onNavigate = { dest -> navigateToRoute(dest.route) },
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

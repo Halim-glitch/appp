@@ -1,0 +1,315 @@
+package com.example.services.ai
+
+import android.util.Log
+import com.example.data.model.UserPreferences
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.FunctionCallPart
+import com.google.firebase.ai.type.FunctionResponsePart
+import com.google.firebase.ai.type.content
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withTimeout
+import java.io.IOException
+import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
+
+class FirebaseAiLogicService(
+    private val toolExecutor: AiToolExecutor? = null
+) : AiServiceContract {
+
+    override val providerId: String = "firebase_ai_logic"
+    override val providerDisplayName: String = "Gemini · Firebase AI Logic"
+
+    private var _activeModelId: String = UserPreferences.DEFAULT_GEMINI_MODEL
+    override val activeModelId: String
+        get() = _activeModelId
+
+    // Models are constructed lazily on first inference, never at class construction time.
+    private val modelCache = ConcurrentHashMap<String, GenerativeModel>()
+
+    private fun resolveModelChain(requested: String): List<String> {
+        val primary = if (requested in UserPreferences.SUPPORTED_MODELS) {
+            requested
+        } else {
+            UserPreferences.DEFAULT_GEMINI_MODEL
+        }
+        return linkedSetOf(
+            primary,
+            UserPreferences.DEFAULT_GEMINI_MODEL,
+            UserPreferences.FLASH_25_GEMINI_MODEL
+        ).toList()
+    }
+
+    private fun buildSystemInstruction(config: AiRequestConfig, toolsEnabled: Boolean): String {
+        return AiSystemPromptBuilder.buildSystemInstruction(config, toolsEnabled)
+    }
+
+    private fun getOrCreateModel(
+        modelId: String,
+        systemPrompt: String,
+        toolsEnabled: Boolean
+    ): GenerativeModel {
+        val cacheKey = "$modelId::$toolsEnabled::${systemPrompt.hashCode()}"
+        return modelCache.getOrPut(cacheKey) {
+            Firebase.ai.generativeModel(
+                modelName = modelId,
+                systemInstruction = content { text(systemPrompt) },
+                tools = if (toolsEnabled) NovaDeviceTools.firebaseAiTools() else null
+            )
+        }
+    }
+
+    override fun streamResponse(prompt: String, config: AiRequestConfig): Flow<AiStreamEvent> = flow {
+        val cleanPrompt = prompt.trim()
+        if (cleanPrompt.isEmpty()) {
+            throw AiServiceException(
+                kind = AiErrorKind.EMPTY_MESSAGE,
+                message = "Please enter a message before sending."
+            )
+        }
+
+        val toolsEnabled = toolExecutor != null && config.enableDeviceTools
+        val systemPrompt = buildSystemInstruction(config, toolsEnabled)
+        val timeoutMs = config.timeoutMs.coerceIn(30_000L, 90_000L)
+        val modelChain = resolveModelChain(config.modelId)
+        var lastException: Exception? = null
+
+        for (resolvedModel in modelChain) {
+            _activeModelId = resolvedModel
+            val model = getOrCreateModel(resolvedModel, systemPrompt, toolsEnabled)
+            val accumulated = StringBuilder()
+            val executedToolMessages = mutableListOf<String>()
+
+            try {
+                withTimeout(timeoutMs) {
+                    val chatHistory = if (config.memoryEnabled && config.history.isNotEmpty()) {
+                        config.history.takeLast(20).map { turn ->
+                            val sdkRole = if (turn.role == "user") "user" else "model"
+                            content(sdkRole) { text(turn.text) }
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    val chat = model.startChat(history = chatHistory)
+
+                    var nextTurnContent: Content = content("user") { text(cleanPrompt) }
+                    var round = 0
+
+                    while (round <= MAX_TOOL_ROUNDS) {
+                        val roundFunctionCalls = mutableListOf<FunctionCallPart>()
+                        chat.sendMessageStream(nextTurnContent).collect { responseChunk ->
+                            val calls = responseChunk.functionCalls
+                            if (calls.isNotEmpty()) {
+                                roundFunctionCalls.addAll(calls)
+                            }
+                            val delta = responseChunk.text.orEmpty()
+                            if (delta.isNotEmpty()) {
+                                accumulated.append(delta)
+                                emit(
+                                    AiStreamEvent.Chunk(
+                                        deltaText = delta,
+                                        accumulatedText = accumulated.toString()
+                                    )
+                                )
+                            }
+                        }
+
+                        if (roundFunctionCalls.isEmpty() || toolExecutor == null || !toolsEnabled) {
+                            break
+                        }
+
+                        // Execute every requested Android native device tool and send results back to Gemini
+                        val responseParts = mutableListOf<FunctionResponsePart>()
+                        for (call in roundFunctionCalls) {
+                            val plainArgs = NovaDeviceTools.convertFirebaseArgs(call.args)
+                            val toolOutput = toolExecutor.executeTool(call.name, plainArgs)
+                            executedToolMessages += toolOutput.message
+                            responseParts += FunctionResponsePart(
+                                name = call.name,
+                                response = toolOutput.toKotlinxJsonObject(),
+                                id = call.id
+                            )
+                        }
+
+                        nextTurnContent = content("function") {
+                            for (part in responseParts) {
+                                part(part)
+                            }
+                        }
+                        round++
+                    }
+                }
+
+                val finalText = accumulated.toString().trim().ifEmpty {
+                    executedToolMessages.joinToString(" ").trim()
+                }
+                if (finalText.isNotEmpty()) {
+                    if (accumulated.isEmpty()) {
+                        emit(AiStreamEvent.Chunk(deltaText = finalText, accumulatedText = finalText))
+                    }
+                    emit(
+                        AiStreamEvent.Completed(
+                            fullText = finalText,
+                            modelUsed = resolvedModel,
+                            providerName = providerDisplayName
+                        )
+                    )
+                    return@flow
+                }
+            } catch (e: CancellationException) {
+                if (e !is TimeoutCancellationException) throw e
+                Log.w(TAG, "Stream timed out on $resolvedModel, falling back to non-streaming generateContent")
+                lastException = e
+            } catch (e: Exception) {
+                Log.w(TAG, "Stream failed on $resolvedModel, attempting standard generateContent fallback", e)
+                lastException = e
+            }
+
+            // Clean automatic fallback to standard non-streaming generateContent if streaming failed before producing text
+            if (accumulated.isEmpty()) {
+                val fallbackToolMessages = mutableListOf<String>()
+                try {
+                    val fallbackText = withTimeout(timeoutMs) {
+                        val chatHistory = if (config.memoryEnabled && config.history.isNotEmpty()) {
+                            config.history.takeLast(20).map { turn ->
+                                val sdkRole = if (turn.role == "user") "user" else "model"
+                                content(sdkRole) { text(turn.text) }
+                            }
+                        } else {
+                            emptyList()
+                        }
+                        val chat = model.startChat(history = chatHistory)
+                        var response = chat.sendMessage(cleanPrompt)
+                        var round = 0
+                        while (response.functionCalls.isNotEmpty() &&
+                            toolExecutor != null &&
+                            toolsEnabled &&
+                            round < MAX_TOOL_ROUNDS
+                        ) {
+                            val responseParts = response.functionCalls.map { call ->
+                                val plainArgs = NovaDeviceTools.convertFirebaseArgs(call.args)
+                                val toolOutput = toolExecutor.executeTool(call.name, plainArgs)
+                                fallbackToolMessages += toolOutput.message
+                                FunctionResponsePart(
+                                    name = call.name,
+                                    response = toolOutput.toKotlinxJsonObject(),
+                                    id = call.id
+                                )
+                            }
+                            response = chat.sendMessage(
+                                content("function") {
+                                    for (part in responseParts) {
+                                        part(part)
+                                    }
+                                }
+                            )
+                            round++
+                        }
+                        response.text.orEmpty().trim().ifEmpty {
+                            fallbackToolMessages.joinToString(" ").trim()
+                        }
+                    }
+                    if (fallbackText.isNotEmpty()) {
+                        emit(
+                            AiStreamEvent.Chunk(
+                                deltaText = fallbackText,
+                                accumulatedText = fallbackText
+                            )
+                        )
+                        emit(
+                            AiStreamEvent.Completed(
+                                fullText = fallbackText,
+                                modelUsed = resolvedModel,
+                                providerName = providerDisplayName
+                            )
+                        )
+                        return@flow
+                    }
+                } catch (e: CancellationException) {
+                    if (e !is TimeoutCancellationException) throw e
+                    lastException = e
+                } catch (e: Exception) {
+                    lastException = e
+                    val msgLower = (e.localizedMessage ?: e.message ?: "").lowercase()
+                    val isModelOrOverload = msgLower.contains("404") ||
+                        msgLower.contains("not_found") ||
+                        msgLower.contains("503") ||
+                        msgLower.contains("unavailable")
+                    if (isModelOrOverload && resolvedModel != modelChain.last()) {
+                        continue
+                    }
+                    throw classifyException(e)
+                }
+            }
+        }
+
+        val err = lastException
+        if (err is TimeoutCancellationException) {
+            throw AiServiceException(
+                kind = AiErrorKind.TIMEOUT,
+                message = "Nova timed out waiting for Gemini. Check your connection and retry.",
+                cause = err
+            )
+        }
+        if (err != null) {
+            throw classifyException(err)
+        }
+        throw AiServiceException(
+            kind = AiErrorKind.UNKNOWN,
+            message = "Gemini returned an empty response. Please try again."
+        )
+    }
+
+    private fun classifyException(e: Exception): AiServiceException {
+        val raw = (e.localizedMessage ?: e.message ?: "").lowercase()
+        return when {
+            e is UnknownHostException || e is IOException ||
+                raw.contains("unable to resolve host") || raw.contains("network") || raw.contains("offline") ->
+                AiServiceException(
+                    kind = AiErrorKind.NETWORK_DISCONNECTED,
+                    message = "Network connection lost. Reconnect to reach Nova AI.",
+                    cause = e
+                )
+
+            raw.contains("429") || raw.contains("quota") || raw.contains("resource_exhausted") ||
+                raw.contains("rate limit") ->
+                AiServiceException(
+                    kind = AiErrorKind.QUOTA_EXCEEDED,
+                    message = "Gemini rate limit or quota reached. Please wait a moment and retry.",
+                    cause = e
+                )
+
+            raw.contains("403") || raw.contains("app check") || raw.contains("api key") ||
+                raw.contains("permission_denied") || raw.contains("unauthorized") || raw.contains("billing") ->
+                AiServiceException(
+                    kind = AiErrorKind.INVALID_CONFIGURATION,
+                    message = "AI configuration or attestation check failed: ${sanitizeMessage(e.localizedMessage)}",
+                    cause = e
+                )
+
+            else ->
+                AiServiceException(
+                    kind = AiErrorKind.UNKNOWN,
+                    message = sanitizeMessage(e.localizedMessage)
+                        .ifBlank { "Nova could not complete that request. Please retry." },
+                    cause = e
+                )
+        }
+    }
+
+    private fun sanitizeMessage(msg: String?): String {
+        if (msg.isNullOrBlank()) return ""
+        // Never expose key-like tokens in UI errors or logs
+        return msg.replace(Regex("AIza[0-9A-Za-z\\-_]{16,}"), "[REDACTED_KEY]").take(240)
+    }
+
+    private companion object {
+        const val TAG = "FirebaseAiLogicService"
+        const val MAX_TOOL_ROUNDS = 3
+    }
+}

@@ -1,0 +1,202 @@
+<resources>
+    <string name="app_name">Nova AI</string>
+    <string name="brand_wordmark">NOVA AI</string>
+    <string name="brand_tagline">Personal Intelligence Core</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_skip">Skip</string>
+    <string name="onboarding_next">Next</string>
+    <string name="onboarding_get_started">Enter Nova AI</string>
+    <string name="onboarding_page_1_title">Meet Nova, Your Neural Core</string>
+    <string name="onboarding_page_1_subtitle">A spatial 3D AI companion crafted for instant reasoning, fluid workflows, and calm precision.</string>
+    <string name="onboarding_page_2_title">Fluid Voice &amp; Command</string>
+    <string name="onboarding_page_2_subtitle">Converse naturally with real-time orb feedback, acoustic rings, and future hands-free Android device control.</string>
+    <string name="onboarding_page_3_title">Private by Architecture</string>
+    <string name="onboarding_page_3_subtitle">Every chat session and preference is isolated to your verified account with zero-trust cloud security.</string>
+
+    <!-- Authentication -->
+    <string name="auth_tab_sign_in">Sign In</string>
+    <string name="auth_tab_register">Create Account</string>
+    <string name="auth_sign_in_headline">Welcome Back</string>
+    <string name="auth_sign_in_subtitle">Authenticate securely with Google to restore your Nova AI core, chat sessions, and preferences.</string>
+    <string name="auth_register_headline">Initialize Your Core</string>
+    <string name="auth_register_subtitle">Personalize your Nova callsign and link your Google identity to create a private cloud workspace.</string>
+    <string name="auth_callsign_label">Preferred Display Name (Optional)</string>
+    <string name="auth_callsign_placeholder">e.g. Alex Rivera</string>
+    <string name="auth_continue_google">Continue with Google</string>
+    <string name="auth_register_google">Create Account with Google</string>
+    <string name="auth_signing_in">Authenticating with Google…</string>
+    <string name="auth_security_note">Secured by Firebase Auth &amp; Jetpack Credential Manager. Secret API keys are never stored in Firestore.</string>
+    <string name="auth_error_missing_client_id">Google Sign-In configuration is missing default_web_client_id.</string>
+    <string name="auth_error_unexpected_credential">Unexpected credential returned. Please try again.</string>
+    <string name="auth_error_generic">Sign-in failed. Please verify your connection and retry.</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_voice">Voice</string>
+    <string name="nav_tools">Tools</string>
+    <string name="nav_profile">Profile</string>
+
+    <!-- Orb States -->
+    <string name="orb_state_idle">Idle</string>
+    <string name="orb_state_listening">Listening</string>
+    <string name="orb_state_thinking">Thinking</string>
+    <string name="orb_state_speaking">Speaking</string>
+    <string name="orb_state_executing">Executing</string>
+    <string name="orb_state_confirming">Confirm</string>
+    <string name="orb_state_error">Alert</string>
+    <string name="orb_status_idle">CORE STANDBY</string>
+    <string name="orb_status_listening">ACOUSTIC CAPTURE</string>
+    <string name="orb_status_thinking">NEURAL SYNTHESIS</string>
+    <string name="orb_status_speaking">VOCAL PROJECTION</string>
+    <string name="orb_status_executing">EXECUTING COMMAND</string>
+    <string name="orb_status_confirming">AWAITING CONFIRMATION</string>
+    <string name="orb_status_error">SIGNAL INTERRUPTED</string>
+    <string name="orb_cd">Nova AI animated 3D intelligence orb</string>
+
+    <!-- Home -->
+    <string name="home_greeting_prefix">Good to see you,</string>
+    <string name="home_quick_chat">New Chat</string>
+    <string name="home_quick_voice">Voice Core</string>
+    <string name="home_recent_sessions">Recent Cloud Sessions</string>
+    <string name="home_no_sessions_title">No sessions synced yet</string>
+    <string name="home_no_sessions_body">Start a conversation in Chat to talk with Gemini and sync to Firestore.</string>
+    <string name="home_system_matrix">Neural Core Status</string>
+    <string name="home_cloud_synced">Gemini Live</string>
+    <string name="home_retry">Retry</string>
+
+    <!-- Chat -->
+    <string name="chat_title">Nova Chat</string>
+    <string name="chat_new_session">New Session</string>
+    <string name="chat_input_placeholder">Ask Nova anything…</string>
+    <string name="chat_send_cd">Send message</string>
+    <string name="chat_stop_cd">Stop generation</string>
+    <string name="chat_empty_title">Gemini Neural Core Online</string>
+    <string name="chat_empty_subtitle">Stream real-time Gemini responses with Markdown rendering, persistent Firestore history, and personalized style.</string>
+    <string name="chat_live_banner">Gemini AI Live · App Check protected · Synced privately to Cloud Firestore.</string>
+    <string name="chat_search_placeholder">Search conversations…</string>
+    <string name="chat_delete_session_cd">Delete chat session</string>
+    <string name="chat_pin_session_cd">Toggle pin session</string>
+    <string name="chat_rename_session_cd">Rename conversation</string>
+    <string name="chat_rename_dialog_title">Rename Conversation</string>
+    <string name="chat_rename_label">Conversation Title</string>
+    <string name="chat_copy_response">Copy</string>
+    <string name="chat_copied_response">Copied</string>
+    <string name="chat_regenerate_response">Regenerate</string>
+    <string name="chat_stop_generation">Stop</string>
+    <string name="chat_cancel">Cancel</string>
+
+    <!-- Voice -->
+    <string name="voice_title">Voice Assistant</string>
+    <string name="voice_subtitle">Speak naturally in English, Hindi, or Hinglish with real-time Gemini voice dialogue.</string>
+    <string name="voice_active_notice">Live Speech-to-Text + Gemini AI + Text-to-Speech active · Voice turns save automatically to Firestore.</string>
+    <string name="voice_tap_to_speak">Tap orb or mic to speak</string>
+    <string name="voice_stop_listening">Stop Listening</string>
+    <string name="voice_stop_speaking">Stop Speaking</string>
+    <string name="voice_interrupt_speak">Interrupt &amp; Speak</string>
+    <string name="voice_language_label">Voice &amp; AI Language</string>
+    <string name="voice_lang_en">English</string>
+    <string name="voice_lang_hi">Hindi (हिन्दी)</string>
+    <string name="voice_lang_hinglish">Hinglish</string>
+    <string name="voice_fallback_title">Quick Voice Prompt</string>
+    <string name="voice_fallback_placeholder">Type a prompt for Nova to speak aloud…</string>
+    <string name="voice_toggle_responses">Spoken Responses (TTS)</string>
+    <string name="voice_toggle_wake">Wake Activation</string>
+    <string name="voice_toggle_ambient">3D Ambient Glow</string>
+
+    <!-- Tools & Device Control (Part 3) -->
+    <string name="tools_title">Device Control &amp; Core</string>
+    <string name="tools_subtitle">Voice-controlled Android actions, live telemetry, permission management, and neural modules.</string>
+    <string name="tools_tab_control">Device Control</string>
+    <string name="tools_tab_permissions">Permissions</string>
+    <string name="tools_tab_modules">AI &amp; Modules</string>
+    <string name="device_confirm_title">Action Confirmation Required</string>
+    <string name="device_confirm_execute">Confirm &amp; Run</string>
+    <string name="device_command_placeholder">Try: \"open Bluetooth settings\" or \"battery level\"</string>
+    <string name="device_quick_actions">Quick Device Actions</string>
+    <string name="device_recent_actions">Recent Device Actions</string>
+    <string name="device_clear_history">Clear Action History</string>
+    <string name="device_clear_history_title">Clear Device Action History?</string>
+    <string name="device_clear_history_body">This deletes all synced device command logs from your private Firestore history.</string>
+    <string name="permissions_dashboard_title">Privacy &amp; Permissions</string>
+    <string name="permissions_dashboard_subtitle">Nova requests permissions only when needed, explains every purpose clearly, and never uses Accessibility as a workaround.</string>
+    <string name="tools_keypool_title">Admin Multi-Key Pool (Zero Client Secrets)</string>
+    <string name="tools_keypool_subtitle">Manage Secret Manager key slot references for Cloud Functions rotation, quota failover, and cooldowns. Raw API keys are rejected and never stored on device or in Firestore.</string>
+    <string name="tools_keypool_add_slot">Add Secret Slot</string>
+
+    <!-- Profile -->
+    <string name="profile_title">Profile &amp; Core</string>
+    <string name="profile_edit_name">Update Display Name</string>
+    <string name="profile_assistant_name">Assistant Callsign</string>
+    <string name="profile_save">Save</string>
+    <string name="profile_personalization_section">AI Personalization</string>
+    <string name="profile_language_section">Preferred Language</string>
+    <string name="profile_style_section">Response Style</string>
+    <string name="profile_tts_voice_section">Assistant Voice (TTS)</string>
+    <string name="profile_preferences_section">Assistant Preferences</string>
+    <string name="profile_model_section">Active Gemini Model</string>
+    <string name="profile_voice_speed">Voice Playback Speed</string>
+    <string name="profile_pref_memory">Conversation Memory</string>
+    <string name="profile_pref_voice">Voice Responses</string>
+    <string name="profile_pref_haptics">Haptic Feedback</string>
+    <string name="profile_pref_ambient">3D Orb Ambient Lighting</string>
+    <string name="profile_pref_wake">Hands-Free Wake Word</string>
+    <string name="profile_pref_analytics">Anonymous Diagnostics</string>
+    <string name="profile_clear_history">Clear All Chat History</string>
+    <string name="profile_clear_history_title">Clear All Chat History?</string>
+    <string name="profile_clear_history_body">This permanently deletes all synced conversations and messages from your private Cloud Firestore workspace.</string>
+    <string name="profile_clear_history_confirm">Delete All</string>
+    <string name="profile_sign_out">Sign Out</string>
+    <string name="profile_cloud_vault">Firebase Cloud Vault</string>
+    <string name="profile_cloud_vault_desc">Authenticated via Google Sign-In · App Check enabled · Zero-trust per-user Firestore isolation active.</string>
+    <string name="profile_plan_free">FREE CORE</string>
+
+    <!-- Part 4: Subscriptions, Billing & Admin -->
+    <string name="sub_title">Plans &amp; Billing</string>
+    <string name="sub_subtitle">Configurable tiers · Verified by Google Play</string>
+    <string name="sub_usage_title">Usage &amp; Quota Dashboard</string>
+    <string name="sub_choose_plan">Subscription Tiers</string>
+    <string name="sub_restore">Restore</string>
+    <string name="sub_manage_play">Manage in Play</string>
+    <string name="sub_continue_to_play">Continue to Google Play</string>
+    <string name="sub_current_plan_badge">Current Active Plan</string>
+    <string name="sub_comparison_title">Plan Feature Comparison</string>
+    <string name="sub_security_title">Verified Payment Security</string>
+    <string name="sub_security_body">Payments are handled exclusively by Google Play Billing. Nova AI never stores payment card data and verifies every subscription token on the backend before activating premium tiers.</string>
+    <string name="admin_title">Admin Governance</string>
+    <string name="admin_subtitle">Role-based analytics, revenue &amp; configuration</string>
+    <string name="admin_denied_title">Administrator Role Required</string>
+
+    <!-- Settings -> AI Provider -> Gemini API Keys -->
+    <string name="ai_provider_section_title">AI Provider</string>
+    <string name="ai_provider_breadcrumb">Settings → AI Provider → Gemini API Keys</string>
+    <string name="ai_provider_manage_keys">Gemini API Keys</string>
+    <string name="api_keys_screen_title">Gemini API Keys</string>
+    <string name="api_keys_dashboard_title">API Testing Dashboard</string>
+    <string name="api_keys_test_all">Test All Keys</string>
+    <string name="api_keys_refresh_status">Refresh Status</string>
+    <string name="api_keys_add_title">Add New API Key</string>
+    <string name="api_keys_label_hint">API Key Name / Label</string>
+    <string name="api_keys_input_hint">Gemini API Key (AIza…)</string>
+    <string name="api_keys_save_only">Save Key</string>
+    <string name="api_keys_save_and_test">Save &amp; Test</string>
+    <string name="api_keys_delete_dialog_title">Delete API Key?</string>
+    <string name="api_keys_delete_dialog_body">This permanently removes the encrypted API key and its test history from this device\'s local storage.</string>
+    <string name="api_keys_delete_confirm">Delete Key</string>
+
+    <!-- White-Label Branding, Background Hands-Free Voice, Device Admin & Accessibility -->
+    <string name="whitelabel_section_title">White-Label Brand Identity</string>
+    <string name="whitelabel_section_subtitle">Customize branding across the UI &amp; AI identity guardrail</string>
+    <string name="whitelabel_brand_name_label">App / Brand Name</string>
+    <string name="whitelabel_callsign_label">Assistant Wake-Word / Callsign</string>
+    <string name="whitelabel_creator_label">Creator / Company Name</string>
+    <string name="whitelabel_save_button">Save White-Label Identity</string>
+    <string name="profile_pref_background_hands_free">Background Hands-Free Mode (Run when minimized)</string>
+    <string name="profile_battery_opt_button">Disable Battery Optimization</string>
+    <string name="accessibility_service_label">Assistant System Control</string>
+    <string name="accessibility_service_summary">Allows instant voice-triggered screen lock and system shortcuts without reading screen content.</string>
+    <string name="accessibility_service_description">Enables your personal voice assistant to perform user-requested global Android actions such as locking the screen. Never reads passwords or screen content.</string>
+    <string name="device_admin_label">Assistant Screen Lock</string>
+    <string name="device_admin_description">Allows your voice assistant to lock your screen immediately when you say "Lock my phone".</string>
+</resources>

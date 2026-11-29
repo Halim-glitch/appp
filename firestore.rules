@@ -1,0 +1,469 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny all paths unless explicitly granted below.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED PRIMITIVES ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Role-based admin authorization via Firebase Auth Custom Claims
+    // (or verified project owner identity token — never a hardcoded password or client-writable DB flag).
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.get('admin', false) == true ||
+        request.auth.token.get('role', '') == 'admin' ||
+        (
+          request.auth.token.get('email', '') == 'hk2110435@gmail.com' &&
+          request.auth.token.get('email_verified', false) == true
+        )
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- ENTITY VALIDATION BLUEPRINTS ---
+    function isValidUserProfile(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 80 &&
+             data.email is string &&
+             data.email.size() >= 3 &&
+             data.email.size() <= 254 &&
+             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             data.planTier is string &&
+             data.planTier in ['free', 'pro', 'ultra'] &&
+             data.onboardingComplete is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUserPreferences(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.voiceEnabled is bool &&
+             data.hapticsEnabled is bool &&
+             data.ambientOrbEffects is bool &&
+             data.wakeWordEnabled is bool &&
+             data.voiceSpeed is number &&
+             data.voiceSpeed >= 0.5 &&
+             data.voiceSpeed <= 2.0 &&
+             data.preferredModel is string &&
+             data.preferredModel in ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-argon'] &&
+             data.privacyAnalyticsEnabled is bool &&
+             (!('preferredLanguage' in data) || (data.preferredLanguage is string && data.preferredLanguage in ['en-US', 'hi-IN', 'hinglish'])) &&
+             (!('assistantName' in data) || (data.assistantName is string && data.assistantName.size() >= 1 && data.assistantName.size() <= 40)) &&
+             (!('responseStyle' in data) || (data.responseStyle is string && data.responseStyle in ['concise', 'balanced', 'detailed', 'creative'])) &&
+             (!('voiceName' in data) || (data.voiceName is string && data.voiceName.size() <= 80)) &&
+             (!('memoryEnabled' in data) || data.memoryEnabled is bool) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatSession(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 120 &&
+             data.preview is string &&
+             data.preview.size() <= 300 &&
+             data.mode is string &&
+             data.mode in ['chat', 'voice', 'tools'] &&
+             data.pinned is bool &&
+             data.messageCount is int &&
+             data.messageCount >= 0 &&
+             data.messageCount <= 10000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatMessage(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             isValidId(data.sessionId) &&
+             data.role is string &&
+             data.role in ['user', 'assistant', 'system'] &&
+             data.content is string &&
+             data.content.size() >= 1 &&
+             data.content.size() <= 10000 &&
+             data.inputSource is string &&
+             data.inputSource in ['text', 'voice'] &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidDeviceActionRecord(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.command is string &&
+             data.command.size() >= 1 &&
+             data.command.size() <= 240 &&
+             data.parsedIntent is string &&
+             data.parsedIntent.size() >= 1 &&
+             data.parsedIntent.size() <= 120 &&
+             data.actionAttempted is string &&
+             data.actionAttempted in [
+               'open_settings', 'get_brightness', 'set_brightness',
+               'adjust_volume', 'set_volume', 'media_control',
+               'open_app', 'open_camera', 'open_dialer', 'open_messaging',
+               'get_battery_status', 'get_date_time', 'get_device_info',
+               'get_storage_info', 'unsupported'
+             ] &&
+             data.resultStatus is string &&
+             data.resultStatus in [
+               'success', 'needs_confirmation', 'permission_required',
+               'unsupported', 'failed', 'cancelled'
+             ] &&
+             data.resultSummary is string &&
+             data.resultSummary.size() >= 1 &&
+             data.resultSummary.size() <= 300 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidSubscriptionProduct(data) {
+      return data.planTier is string &&
+             data.planTier in ['free', 'pro', 'ultra'] &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 60 &&
+             data.tagline is string &&
+             data.tagline.size() >= 1 &&
+             data.tagline.size() <= 160 &&
+             data.playProductId is string &&
+             data.playProductId.size() <= 100 &&
+             data.basePlanId is string &&
+             data.basePlanId.size() <= 80 &&
+             data.fallbackPriceLabel is string &&
+             data.fallbackPriceLabel.size() >= 1 &&
+             data.fallbackPriceLabel.size() <= 40 &&
+             data.priceAmountMicros is int &&
+             data.priceAmountMicros >= 0 &&
+             data.priceAmountMicros <= 10000000000 &&
+             data.currencyCode is string &&
+             data.currencyCode.size() == 3 &&
+             data.billingPeriod is string &&
+             data.billingPeriod in ['free', 'monthly', 'yearly'] &&
+             (!('badge' in data) || (data.badge is string && data.badge.size() <= 32)) &&
+             data.features is list &&
+             data.features.size() <= 12 &&
+             data.active is bool &&
+             data.sortOrder is int &&
+             data.sortOrder >= 0 &&
+             data.sortOrder <= 10 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUsageLimitConfig(data) {
+      return data.planTier is string &&
+             data.planTier in ['free', 'pro', 'ultra'] &&
+             data.dailyAiMessages is int &&
+             data.dailyAiMessages >= 1 &&
+             data.dailyAiMessages <= 100000 &&
+             data.monthlyAiMessages is int &&
+             data.monthlyAiMessages >= data.dailyAiMessages &&
+             data.monthlyAiMessages <= 3000000 &&
+             data.dailyVoiceRequests is int &&
+             data.dailyVoiceRequests >= 1 &&
+             data.dailyVoiceRequests <= 50000 &&
+             data.maxHistorySessions is int &&
+             data.maxHistorySessions >= 1 &&
+             data.maxHistorySessions <= 10000 &&
+             data.allowedModels is list &&
+             data.allowedModels.size() >= 1 &&
+             data.allowedModels.size() <= 10 &&
+             data.priorityProcessing is bool &&
+             data.premiumVoiceEnabled is bool &&
+             data.extendedPersonalizationEnabled is bool &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUsageRecord(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.usageType is string &&
+             data.usageType in ['ai_message', 'voice_request'] &&
+             data.modelId is string &&
+             data.modelId in ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-argon'] &&
+             data.planTier is string &&
+             data.planTier in ['free', 'pro', 'ultra'] &&
+             data.dayKey is string &&
+             data.dayKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             data.monthKey is string &&
+             data.monthKey.matches('^\\d{4}-\\d{2}$') &&
+             data.tokenEstimate is int &&
+             data.tokenEstimate >= 0 &&
+             data.tokenEstimate <= 200000 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidFeatureFlag(data) {
+      return data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 80 &&
+             data.description is string &&
+             data.description.size() >= 1 &&
+             data.description.size() <= 240 &&
+             data.enabled is bool &&
+             data.minimumTier is string &&
+             data.minimumTier in ['free', 'pro', 'ultra'] &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // --- COLLECTION: users ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'email', 'planTier',
+                         'onboardingComplete', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'email', 'photoUrl', 'planTier',
+                         'onboardingComplete', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().planTier == 'free' &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       incoming().planTier == existing().planTier &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'onboardingComplete', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt'])
+                       );
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- COLLECTION: user_preferences ---
+    match /user_preferences/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().keys().hasAll([
+                         'userId', 'voiceEnabled', 'hapticsEnabled', 'ambientOrbEffects',
+                         'wakeWordEnabled', 'voiceSpeed', 'preferredModel',
+                         'privacyAnalyticsEnabled', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'voiceEnabled', 'hapticsEnabled', 'ambientOrbEffects',
+                         'wakeWordEnabled', 'voiceSpeed', 'preferredModel',
+                         'privacyAnalyticsEnabled', 'preferredLanguage', 'assistantName',
+                         'responseStyle', 'voiceName', 'memoryEnabled',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserPreferences(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserPreferences(incoming()) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'voiceEnabled', 'hapticsEnabled', 'ambientOrbEffects',
+                         'wakeWordEnabled', 'voiceSpeed', 'preferredModel',
+                         'privacyAnalyticsEnabled', 'preferredLanguage', 'assistantName',
+                         'responseStyle', 'voiceName', 'memoryEnabled', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- COLLECTION: chat_sessions ---
+    match /chat_sessions/{sessionId} {
+      allow get: if isSignedIn() && isValidId(sessionId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(sessionId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'title', 'preview', 'mode',
+                         'pinned', 'messageCount', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'title', 'preview', 'mode',
+                         'pinned', 'messageCount', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidChatSession(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(sessionId) &&
+                       isValidChatSession(incoming()) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'pinned', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'preview', 'messageCount', 'updatedAt'])
+                       );
+
+      allow delete: if isSignedIn() && isValidId(sessionId) && existing().userId == request.auth.uid;
+    }
+
+    // --- COLLECTION: chat_messages ---
+    match /chat_messages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(messageId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'sessionId', 'role', 'content', 'inputSource', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'sessionId', 'role', 'content', 'inputSource', 'createdAt'
+                       ]) &&
+                       isValidChatMessage(incoming()) &&
+                       exists(/databases/$(database)/documents/chat_sessions/$(incoming().sessionId)) &&
+                       get(/databases/$(database)/documents/chat_sessions/$(incoming().sessionId)).data.userId == request.auth.uid;
+
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(messageId) && existing().userId == request.auth.uid;
+    }
+
+    // --- COLLECTION: device_action_history ---
+    match /device_action_history/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(recordId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'command', 'parsedIntent', 'actionAttempted',
+                         'resultStatus', 'resultSummary', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'command', 'parsedIntent', 'actionAttempted',
+                         'resultStatus', 'resultSummary', 'createdAt'
+                       ]) &&
+                       isValidDeviceActionRecord(incoming());
+
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(recordId) && existing().userId == request.auth.uid;
+    }
+
+    // --- COLLECTION: subscription_products (Configurable catalog; Admin write only) ---
+    match /subscription_products/{productId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isAdmin() &&
+                               isValidId(productId) &&
+                               incoming().keys().hasAll([
+                                 'planTier', 'displayName', 'tagline', 'playProductId', 'basePlanId',
+                                 'fallbackPriceLabel', 'priceAmountMicros', 'currencyCode',
+                                 'billingPeriod', 'features', 'active', 'sortOrder', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'planTier', 'displayName', 'tagline', 'playProductId', 'basePlanId',
+                                 'fallbackPriceLabel', 'priceAmountMicros', 'currencyCode',
+                                 'billingPeriod', 'badge', 'features', 'active', 'sortOrder', 'updatedAt'
+                               ]) &&
+                               isValidSubscriptionProduct(incoming());
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    // --- COLLECTION: subscription_entitlements (Backend Admin SDK writes ONLY!) ---
+    match /subscription_entitlements/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      // Strictly forbid ALL client writes — only verified Cloud Functions / Admin SDK may mutate entitlements.
+      allow create, update, delete: if false;
+    }
+
+    // --- COLLECTION: purchase_records (Backend Admin SDK writes ONLY!) ---
+    match /purchase_records/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+      // Strictly forbid ALL client writes — prevents forged receipts or revenue manipulation.
+      allow create, update, delete: if false;
+    }
+
+    // --- COLLECTION: usage_limits (Configurable plan quotas; Admin write only) ---
+    match /usage_limits/{planTier} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isAdmin() &&
+                               planTier in ['free', 'pro', 'ultra'] &&
+                               incoming().planTier == planTier &&
+                               incoming().keys().hasAll([
+                                 'planTier', 'dailyAiMessages', 'monthlyAiMessages', 'dailyVoiceRequests',
+                                 'maxHistorySessions', 'allowedModels', 'priorityProcessing',
+                                 'premiumVoiceEnabled', 'extendedPersonalizationEnabled', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'planTier', 'dailyAiMessages', 'monthlyAiMessages', 'dailyVoiceRequests',
+                                 'maxHistorySessions', 'allowedModels', 'priorityProcessing',
+                                 'premiumVoiceEnabled', 'extendedPersonalizationEnabled', 'updatedAt'
+                               ]) &&
+                               isValidUsageLimitConfig(incoming());
+      allow delete: if false;
+    }
+
+    // --- COLLECTION: usage_records (Append-only user telemetry; Admins may read for analytics) ---
+    match /usage_records/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(recordId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'usageType', 'modelId', 'planTier',
+                         'dayKey', 'monthKey', 'tokenEstimate', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'usageType', 'modelId', 'planTier',
+                         'dayKey', 'monthKey', 'tokenEstimate', 'createdAt'
+                       ]) &&
+                       isValidUsageRecord(incoming());
+
+      allow update, delete: if false;
+    }
+
+    // --- COLLECTION: feature_flags (Admin managed toggles) ---
+    match /feature_flags/{flagId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isAdmin() &&
+                               isValidId(flagId) &&
+                               incoming().keys().hasAll([
+                                 'title', 'description', 'enabled', 'minimumTier', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'title', 'description', 'enabled', 'minimumTier', 'updatedAt'
+                               ]) &&
+                               isValidFeatureFlag(incoming());
+      allow delete: if isAdmin() && isValidId(flagId);
+    }
+  }
+}
