@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +25,7 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,7 +50,7 @@ fun NovaBottomBar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(
@@ -55,38 +58,47 @@ fun NovaBottomBar(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(26.dp))
                 .background(
-                    Brush.horizontalGradient(
+                    Brush.verticalGradient(
                         colors = listOf(
-                            colorScheme.surfaceContainer.copy(alpha = 0.94f),
                             colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-                            colorScheme.surfaceContainer.copy(alpha = 0.94f)
+                            colorScheme.surfaceContainerLow.copy(alpha = 0.96f)
                         )
                     )
                 )
                 .border(
-                    width = 1.dp,
+                    width = 0.85.dp,
                     brush = Brush.horizontalGradient(
                         colors = listOf(
                             novaColors.glassBorderSubtle,
-                            novaColors.neonCyan.copy(alpha = 0.30f),
-                            novaColors.electricPurple.copy(alpha = 0.30f),
+                            novaColors.neonCyan.copy(alpha = 0.22f),
+                            novaColors.electricPurple.copy(alpha = 0.22f),
                             novaColors.glassBorderSubtle
                         )
                     ),
                     shape = RoundedCornerShape(26.dp)
                 )
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
             NovaDestination.bottomDestinations.forEach { dest ->
                 val selected = currentRoute == dest.route
                 val label = stringResource(dest.labelRes)
+                val iconTint by animateColorAsState(
+                    targetValue = if (selected) novaColors.neonCyan else colorScheme.onSurfaceVariant,
+                    animationSpec = tween(200),
+                    label = "nav_icon_tint_${dest.route}"
+                )
+                val labelColor by animateColorAsState(
+                    targetValue = if (selected) colorScheme.onSurface else colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
+                    animationSpec = tween(200),
+                    label = "nav_label_color_${dest.route}"
+                )
                 val pillBrush = if (selected) {
                     Brush.horizontalGradient(
                         colors = listOf(
-                            novaColors.neonCyan.copy(alpha = 0.22f),
-                            novaColors.electricPurple.copy(alpha = 0.22f)
+                            novaColors.neonCyan.copy(alpha = 0.16f),
+                            novaColors.electricPurple.copy(alpha = 0.16f)
                         )
                     )
                 } else {
@@ -101,36 +113,34 @@ fun NovaBottomBar(
                         .background(pillBrush)
                         .clickable { onNavigate(dest) }
                         .testTag("nav_tab_${dest.route}")
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
                     Icon(
                         imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
                         contentDescription = label,
-                        tint = if (selected) novaColors.neonCyan else colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp)
+                        tint = iconTint,
+                        modifier = Modifier.size(21.dp)
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (selected) colorScheme.onSurface else colorScheme.onSurfaceVariant,
+                        color = labelColor,
                         maxLines = 1
                     )
-                    if (selected) {
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(width = 16.dp, height = 2.5.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(novaColors.neonCyan, novaColors.electricPurple)
-                                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(width = if (selected) 14.dp else 0.dp, height = 2.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(novaColors.neonCyan, novaColors.electricPurple)
                                 )
-                        )
-                    }
+                            )
+                    )
                 }
             }
         }

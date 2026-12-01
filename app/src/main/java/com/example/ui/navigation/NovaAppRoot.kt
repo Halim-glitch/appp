@@ -560,6 +560,7 @@ private fun AuthenticatedNovaShell(
                                 initialSessionId = pendingChatSessionId,
                                 onInitialSessionConsumed = { pendingChatSessionId = null },
                                 onOpenSubscriptions = { openDetailRoute(NovaRoutes.SUBSCRIPTIONS) },
+                                onOpenVoice = { navigateToRoute(NovaRoutes.VOICE) },
                                 bottomBarHeight = measuredBottomBarHeight,
                                 hasBottomBar = showBottomBar
                             )
@@ -569,7 +570,9 @@ private fun AuthenticatedNovaShell(
                             VoiceScreen(
                                 viewModel = voiceViewModel,
                                 visualCoreMode = studioSettings.visualCoreMode,
-                                onOpenSubscriptions = { openDetailRoute(NovaRoutes.SUBSCRIPTIONS) }
+                                onOpenSubscriptions = { openDetailRoute(NovaRoutes.SUBSCRIPTIONS) },
+                                bottomBarHeight = measuredBottomBarHeight,
+                                hasBottomBar = showBottomBar
                             )
                         }
 

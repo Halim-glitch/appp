@@ -83,8 +83,8 @@
     <string name="chat_input_placeholder">Ask Nova anything…</string>
     <string name="chat_send_cd">Send message</string>
     <string name="chat_stop_cd">Stop generation</string>
-    <string name="chat_empty_title">Gemini Neural Core Online</string>
-    <string name="chat_empty_subtitle">Stream real-time Gemini responses with Markdown rendering, persistent Firestore history, and personalized style.</string>
+    <string name="chat_empty_title">How can I help today?</string>
+    <string name="chat_empty_subtitle">Ask anything, write code, or plan your day with live streaming responses.</string>
     <string name="chat_live_banner">Gemini AI Live · App Check protected · Synced privately to Cloud Firestore.</string>
     <string name="chat_search_placeholder">Search conversations…</string>
     <string name="chat_delete_session_cd">Delete chat session</string>
@@ -97,6 +97,16 @@
     <string name="chat_regenerate_response">Regenerate</string>
     <string name="chat_stop_generation">Stop</string>
     <string name="chat_cancel">Cancel</string>
+    <string name="chat_more_actions_cd">Session actions</string>
+    <string name="chat_all_sessions">Conversations</string>
+    <string name="chat_sessions_empty">No saved conversations yet</string>
+    <string name="chat_status_online">Online</string>
+    <string name="chat_status_responding">Responding</string>
+    <string name="chat_pin_action">Pin conversation</string>
+    <string name="chat_unpin_action">Unpin conversation</string>
+    <string name="chat_mute_audio_action">Mute spoken replies</string>
+    <string name="chat_unmute_audio_action">Enable spoken replies</string>
+    <string name="chat_open_voice_cd">Switch to Voice Studio</string>
 
     <!-- Voice -->
     <string name="voice_title">Voice Assistant</string>
@@ -110,11 +120,28 @@
     <string name="voice_lang_en">English</string>
     <string name="voice_lang_hi">Hindi (हिन्दी)</string>
     <string name="voice_lang_hinglish">Hinglish</string>
-    <string name="voice_fallback_title">Quick Voice Prompt</string>
-    <string name="voice_fallback_placeholder">Type a prompt for Nova to speak aloud…</string>
+    <string name="voice_fallback_title">Type a Voice Command</string>
+    <string name="voice_fallback_placeholder">Type a prompt or command…</string>
     <string name="voice_toggle_responses">Spoken Responses (TTS)</string>
     <string name="voice_toggle_wake">Wake Activation</string>
     <string name="voice_toggle_ambient">3D Ambient Glow</string>
+    <string name="voice_status_ready">Ready</string>
+    <string name="voice_status_listening">Listening</string>
+    <string name="voice_status_thinking">Thinking</string>
+    <string name="voice_status_speaking">Speaking</string>
+    <string name="voice_status_executing">Executing command</string>
+    <string name="voice_status_confirming">Needs confirmation</string>
+    <string name="voice_status_audio_focus">Waiting for audio focus</string>
+    <string name="voice_status_resuming">Resuming</string>
+    <string name="voice_status_error">Attention needed</string>
+    <string name="voice_studio_settings_cd">Voice studio settings</string>
+    <string name="voice_keyboard_toggle_cd">Toggle text command input</string>
+    <string name="voice_expand_transcript">Expand transcript</string>
+    <string name="voice_full_transcript_title">Live Conversation</string>
+    <string name="voice_studio_preferences_title">Voice Studio Settings</string>
+    <string name="voice_live_mode_on">Live Loop</string>
+    <string name="voice_live_mode_off">Single Turn</string>
+    <string name="voice_live_mode_desc">Automatically listen again after speaking</string>
 
     <!-- Tools & Device Control (Part 3) -->
     <string name="tools_title">Device Control &amp; Core</string>
