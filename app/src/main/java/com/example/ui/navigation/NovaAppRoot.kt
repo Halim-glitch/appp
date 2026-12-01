@@ -387,7 +387,13 @@ private fun AuthenticatedNovaShell(
                     chatRepository = ChatRepository(db),
                     voiceEngine = voiceEngine,
                     currentUserId = currentUserId,
-                    localStudioStore = localStudioStore
+                    localStudioStore = localStudioStore,
+                    adminRepository = AdminRepository(
+                        db = db,
+                        keyPoolManager = aiOrchestrator.backendGateway.keyPoolManager,
+                        billingBackendConfigured = verificationGateway.isBackendConfigured,
+                        rtdbRepository = rtdbRepository
+                    )
                 )
             }
         }

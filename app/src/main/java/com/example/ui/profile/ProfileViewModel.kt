@@ -15,6 +15,10 @@ import com.example.data.repository.UserRepository
 import com.example.services.voice.NovaVoiceEngine
 import com.example.services.voice.NovaVoicePreset
 import com.example.services.voice.VoiceOption
+import com.example.services.admin.AdminRepository
+import com.example.services.admin.AdminRoleStatus
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +30,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 
 data class ProfileScreenData(
     val profile: UserProfile?,
@@ -37,8 +42,33 @@ class ProfileViewModel(
     private val chatRepository: ChatRepository,
     private val voiceEngine: NovaVoiceEngine,
     currentUserId: String,
-    private val localStudioStore: LocalNovaPreferencesStore? = null
+    private val localStudioStore: LocalNovaPreferencesStore? = null,
+    private val adminRepository: AdminRepository? = null
 ) : ViewModel() {
+
+    private val _adminRoleStatus = MutableStateFlow<AdminRoleStatus>(AdminRoleStatus.Checking)
+    val adminRoleStatus: StateFlow<AdminRoleStatus> = _adminRoleStatus.asStateFlow()
+
+    init {
+        checkAdminRole()
+    }
+
+    fun checkAdminRole() {
+        viewModelScope.launch {
+            if (adminRepository != null) {
+                _adminRoleStatus.value = adminRepository.verifyAdminAuthorization(false)
+            } else {
+                val user = Firebase.auth.currentUser
+                if (user != null) {
+                    val tokenResult = runCatching { user.getIdToken(false).await() }.getOrNull()
+                    val claims = tokenResult?.claims ?: emptyMap()
+                    _adminRoleStatus.value = AdminRepository.evaluateClaims(claims, user.email.orEmpty(), user.isEmailVerified)
+                } else {
+                    _adminRoleStatus.value = AdminRoleStatus.Unauthorized("Not signed in")
+                }
+            }
+        }
+    }
 
     private val _isSaving = MutableStateFlow(false)
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()

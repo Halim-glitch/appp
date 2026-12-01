@@ -91,6 +91,7 @@ import com.example.core.preferences.VisualCoreMode
 import com.example.core.state.UiState
 import com.example.data.model.UserPreferences
 import com.example.services.ai.GeminiKeysDashboardSummary
+import com.example.services.admin.AdminRoleStatus
 import com.example.services.subscription.UsageSummary
 import com.example.services.voice.VoiceAssistantForegroundService
 import com.example.ui.components.GlassCard
@@ -122,6 +123,8 @@ fun ProfileScreen(
     val studioSettings by viewModel.studioSettings.collectAsStateWithLifecycle()
     val feedbackMessage by viewModel.feedbackMessage.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
+    val adminRoleStatus by viewModel.adminRoleStatus.collectAsStateWithLifecycle()
+    val isAdminAuthorized = adminRoleStatus is AdminRoleStatus.Authorized
     val isBgServiceRunning by VoiceAssistantForegroundService.isRunning.collectAsStateWithLifecycle()
     val bgServiceStatus by VoiceAssistantForegroundService.activeStatus.collectAsStateWithLifecycle()
     val novaColors = NovaThemeDefaults.colors
@@ -490,21 +493,23 @@ fun ProfileScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Plans & Usage")
                                 }
-                                OutlinedButton(
-                                    onClick = onOpenAdminDashboard,
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(1.dp, novaColors.electricPurple.copy(alpha = 0.55f)),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = novaColors.electricLavender
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("profile_open_admin_button")
-                                ) {
-                                    Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Admin Panel")
+                                if (isAdminAuthorized) {
+                                    OutlinedButton(
+                                        onClick = onOpenAdminDashboard,
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, novaColors.electricPurple.copy(alpha = 0.55f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            contentColor = novaColors.electricLavender
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("profile_open_admin_button")
+                                    ) {
+                                        Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Admin Panel")
+                                    }
                                 }
                             }
                         }
