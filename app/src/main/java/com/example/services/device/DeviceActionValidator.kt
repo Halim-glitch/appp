@@ -199,6 +199,30 @@ class DeviceActionValidator {
                 ValidationOutcome.Valid(command.copy(requiresConfirmation = false))
             }
 
+            DeviceActionType.SET_DO_NOT_DISTURB -> {
+                val desired = when (targetLower) {
+                    "on", "true", "enable", "1" -> "on"
+                    "off", "false", "disable", "0" -> "off"
+                    else -> "toggle"
+                }
+                ValidationOutcome.Valid(command.copy(target = desired, requiresConfirmation = false))
+            }
+
+            DeviceActionType.SET_ALARM -> {
+                val hour = command.value
+                val minute = command.secondaryText?.toIntOrNull() ?: 0
+                if (hour != null && (hour !in 0..23 || minute !in 0..59)) {
+                    ValidationOutcome.Rejected(reason = "Alarm time must have a valid hour (0-23) and minute (0-59).")
+                } else {
+                    ValidationOutcome.Valid(
+                        command.copy(
+                            target = command.target.trim().take(60),
+                            requiresConfirmation = false
+                        )
+                    )
+                }
+            }
+
             DeviceActionType.UNSUPPORTED -> ValidationOutcome.Rejected(
                 reason = "Unsupported device action."
             )
@@ -223,6 +247,8 @@ class DeviceActionValidator {
             "accessibility",
             "device_admin",
             "battery_optimization",
+            "dnd_policy",
+            "notification_listener",
             "main"
         )
 

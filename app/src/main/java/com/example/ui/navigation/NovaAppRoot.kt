@@ -1,21 +1,30 @@
 package com.example.ui.navigation
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
@@ -59,6 +68,9 @@ import com.example.services.device.VoiceCommandParser
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
+import com.example.services.rtdb.NovaAccessGateResult
+import com.example.services.rtdb.NovaAccountSessionManager
+import com.example.services.rtdb.NovaRealtimeDatabaseRepository
 import com.example.services.subscription.CloudFunctionPurchaseVerificationGateway
 import com.example.services.subscription.PlayBillingService
 import com.example.services.subscription.SubscriptionManager
@@ -75,6 +87,7 @@ import com.example.ui.chat.ChatScreen
 import com.example.ui.chat.ChatViewModel
 import com.example.ui.components.AmbientAuroraBackground
 import com.example.ui.components.NovaBottomBar
+import com.example.ui.components.NovaErrorBanner
 import com.example.ui.components.NovaLoadingState
 import com.example.ui.components.NovaNavigationRail
 import com.example.ui.home.HomeScreen
@@ -158,8 +171,20 @@ private fun AuthenticatedNovaShell(
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val currentUserId = firebaseUser.uid
 
-    // Bootstrap private users/{uid} and user_preferences/{uid} documents on first sign-in
+    val rtdbRepository = remember(context) {
+        NovaRealtimeDatabaseRepository(context = context.applicationContext)
+    }
+
+    val accountSessionManager = remember(rtdbRepository, currentUserId) {
+        NovaAccountSessionManager(repository = rtdbRepository)
+    }
+
+    // Bootstrap private users/{uid}, user_preferences/{uid}, and RTDB /nova/users/{uid} on sign-in
     LaunchedEffect(currentUserId, pendingDisplayName) {
+        accountSessionManager.startObserving(
+            firebaseUser = firebaseUser,
+            preferredDisplayName = pendingDisplayName
+        )
         val db = FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
         )
@@ -260,11 +285,14 @@ private fun AuthenticatedNovaShell(
 
     DisposableEffect(currentUserId) {
         onDispose {
+            accountSessionManager.close()
             voiceEngine.release()
             playBillingService.endConnection()
             subscriptionManager.close()
         }
     }
+
+    val rtdbAccessGate by accountSessionManager.accessGate.collectAsStateWithLifecycle()
 
     val usageSummary by subscriptionManager.usageSummary.collectAsStateWithLifecycle()
     val apiKeysDashboard by userKeyRepository.dashboard.collectAsStateWithLifecycle()
@@ -307,7 +335,8 @@ private fun AuthenticatedNovaShell(
                     currentUserId = currentUserId,
                     subscriptionManager = subscriptionManager,
                     voiceEngine = voiceEngine,
-                    localStudioStore = localStudioStore
+                    localStudioStore = localStudioStore,
+                    accountSessionManager = accountSessionManager
                 )
             }
         }
@@ -328,7 +357,8 @@ private fun AuthenticatedNovaShell(
                     currentUserId = currentUserId,
                     subscriptionManager = subscriptionManager,
                     localStudioStore = localStudioStore,
-                    automationEngine = automationEngine
+                    automationEngine = automationEngine,
+                    accountSessionManager = accountSessionManager
                 )
             }
         }
@@ -386,7 +416,8 @@ private fun AuthenticatedNovaShell(
                     adminRepository = AdminRepository(
                         db = db,
                         keyPoolManager = aiOrchestrator.backendGateway.keyPoolManager,
-                        billingBackendConfigured = verificationGateway.isBackendConfigured
+                        billingBackendConfigured = verificationGateway.isBackendConfigured,
+                        rtdbRepository = rtdbRepository
                     )
                 )
             }
@@ -412,19 +443,34 @@ private fun AuthenticatedNovaShell(
         currentRoute == NovaRoutes.ADMIN ||
         currentRoute == NovaRoutes.GEMINI_API_KEYS
 
+    var lastNavTimestampMs by remember { mutableLongStateOf(0L) }
+    val latestRoute by rememberUpdatedState(currentRoute)
+    val latestOverlayFlag by rememberUpdatedState(isFullScreenOverlayRoute)
+
     val navigateToRoute: (String) -> Unit = { route ->
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                saveState = true
+        val now = System.currentTimeMillis()
+        // Prevent duplicate stacked navigation events, same-tab churn, or rapid-tap overlaps
+        if (route != latestRoute && (now - lastNavTimestampMs) >= 140L) {
+            lastNavTimestampMs = now
+            // Manual tab selection always takes priority over pending background auto-return
+            AssistantReturnCoordinator.clearAutoReturnToVoice()
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
             }
-            launchSingleTop = true
-            restoreState = true
         }
     }
 
     val openDetailRoute: (String) -> Unit = { route ->
-        navController.navigate(route) {
-            launchSingleTop = true
+        val now = System.currentTimeMillis()
+        if (route != latestRoute && (now - lastNavTimestampMs) >= 140L) {
+            lastNavTimestampMs = now
+            navController.navigate(route) {
+                launchSingleTop = true
+            }
         }
     }
 
@@ -432,7 +478,8 @@ private fun AuthenticatedNovaShell(
     val pendingAssistantRoute by AssistantReturnCoordinator.pendingRoute.collectAsStateWithLifecycle()
     LaunchedEffect(pendingAssistantRoute) {
         val target = AssistantReturnCoordinator.consumePendingRoute() ?: return@LaunchedEffect
-        if (target != currentRoute) {
+        if (target != latestRoute) {
+            lastNavTimestampMs = 0L
             navigateToRoute(target)
         }
     }
@@ -440,14 +487,15 @@ private fun AuthenticatedNovaShell(
     // Automatically return to Voice Assistant screen when resuming the app after an active voice
     // session or voice-triggered external switch, while preserving full conversation state.
     val appLifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(appLifecycleOwner, currentRoute) {
+    DisposableEffect(appLifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 if (AssistantReturnCoordinator.shouldAutoReturnToVoice() &&
-                    currentRoute != NovaRoutes.VOICE &&
-                    !isFullScreenOverlayRoute
+                    latestRoute != NovaRoutes.VOICE &&
+                    !latestOverlayFlag
                 ) {
                     AssistantReturnCoordinator.clearAutoReturnToVoice()
+                    lastNavTimestampMs = 0L
                     navigateToRoute(NovaRoutes.VOICE)
                 }
             }
@@ -471,9 +519,22 @@ private fun AuthenticatedNovaShell(
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    val density = LocalDensity.current
+                    val showBottomBar = !useNavigationRail && !isFullScreenOverlayRoute
+                    var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+                    val measuredBottomBarHeight = if (showBottomBar && bottomBarHeightPx > 0) {
+                        with(density) { bottomBarHeightPx.toDp() }
+                    } else {
+                        0.dp
+                    }
+
                     NavHost(
                         navController = navController,
                         startDestination = NovaRoutes.HOME,
+                        enterTransition = { EnterTransition.None },
+                        exitTransition = { ExitTransition.None },
+                        popEnterTransition = { EnterTransition.None },
+                        popExitTransition = { ExitTransition.None },
                         modifier = Modifier.fillMaxSize()
                     ) {
                         composable(NovaRoutes.HOME) {
@@ -498,7 +559,9 @@ private fun AuthenticatedNovaShell(
                                 viewModel = chatViewModel,
                                 initialSessionId = pendingChatSessionId,
                                 onInitialSessionConsumed = { pendingChatSessionId = null },
-                                onOpenSubscriptions = { openDetailRoute(NovaRoutes.SUBSCRIPTIONS) }
+                                onOpenSubscriptions = { openDetailRoute(NovaRoutes.SUBSCRIPTIONS) },
+                                bottomBarHeight = measuredBottomBarHeight,
+                                hasBottomBar = showBottomBar
                             )
                         }
 
@@ -566,11 +629,31 @@ private fun AuthenticatedNovaShell(
                         }
                     }
 
-                    if (!useNavigationRail && !isFullScreenOverlayRoute) {
+                    val activeRestriction = rtdbAccessGate as? NovaAccessGateResult.Blocked
+                    if (activeRestriction != null &&
+                        (activeRestriction.isAccountRestriction || activeRestriction.isMaintenance) &&
+                        currentRoute != NovaRoutes.ADMIN
+                    ) {
+                        NovaErrorBanner(
+                            message = "${activeRestriction.title}: ${activeRestriction.message}",
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .statusBarsPadding()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
+
+                    if (showBottomBar) {
                         NovaBottomBar(
                             currentRoute = currentRoute,
                             onNavigate = { dest -> navigateToRoute(dest.route) },
-                            modifier = Modifier.align(Alignment.BottomCenter)
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .onSizeChanged { size ->
+                                    if (size.height > 0 && size.height != bottomBarHeightPx) {
+                                        bottomBarHeightPx = size.height
+                                    }
+                                }
                         )
                     }
                 }

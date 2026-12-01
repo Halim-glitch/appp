@@ -11,11 +11,19 @@ import com.example.services.subscription.SubscriptionProduct
 import com.example.services.subscription.SubscriptionRepository
 import com.example.services.subscription.UsageLimitConfig
 import com.example.services.subscription.UsageRecord
+import com.example.services.rtdb.AccountStatus
+import com.example.services.rtdb.NovaAppConfig
+import com.example.services.rtdb.NovaPlanId
+import com.example.services.rtdb.NovaRealtimeDatabaseRepository
+import com.example.services.rtdb.NovaSubscriptionPlan
+import com.example.services.rtdb.NovaUserRecord
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.tasks.await
 
 /**
@@ -30,25 +38,120 @@ import kotlinx.coroutines.tasks.await
 class AdminRepository(
     private val db: FirebaseFirestore? = null,
     private val keyPoolManager: ApiKeyPoolManager? = null,
-    private val billingBackendConfigured: Boolean = false
+    private val billingBackendConfigured: Boolean = false,
+    private val rtdbRepository: NovaRealtimeDatabaseRepository? = null
 ) {
 
     suspend fun verifyAdminAuthorization(forceRefreshToken: Boolean = false): AdminRoleStatus {
         val user = Firebase.auth.currentUser
-            ?: return AdminRoleStatus.Unauthorized("Sign in with an authorized administrator Google account.")
+            ?: return AdminRoleStatus.Unauthorized("Sign in with an authorized administrator account.")
 
         return try {
             val tokenResult = user.getIdToken(forceRefreshToken).await()
-            evaluateClaims(
+            val claimStatus = evaluateClaims(
                 claims = tokenResult.claims,
                 email = user.email.orEmpty(),
                 isEmailVerified = user.isEmailVerified
             )
+            if (claimStatus is AdminRoleStatus.Authorized) {
+                return claimStatus
+            }
+            val isRtdbAdmin = rtdbRepository?.checkIsAdminUidOnce(user.uid) == true
+            if (isRtdbAdmin) {
+                AdminRoleStatus.Authorized(
+                    email = user.email.orEmpty().ifBlank { user.uid },
+                    authorizationSource = "Firebase RTDB /nova/adminUids"
+                )
+            } else {
+                claimStatus
+            }
         } catch (e: Exception) {
             AdminRoleStatus.Unauthorized(
                 e.localizedMessage ?: "Unable to verify Firebase Auth administrator claims."
             )
         }
+    }
+
+    fun observeRtdbUsers(): Flow<List<NovaUserRecord>> =
+        rtdbRepository?.observeAllUsers() ?: flowOf(emptyList())
+
+    fun observeRtdbPlans(): Flow<Map<String, NovaSubscriptionPlan>> =
+        rtdbRepository?.observePlans() ?: flowOf(emptyMap())
+
+    fun observeRtdbAppConfig(): Flow<NovaAppConfig> =
+        rtdbRepository?.observeAppConfig() ?: flowOf(NovaAppConfig())
+
+    suspend fun setUserAccountStatus(
+        targetUid: String,
+        status: AccountStatus,
+        reason: String = "",
+        backendBaseUrl: String = ""
+    ): Result<Unit> = runCatching {
+        requireVerifiedAdmin()
+        val rtdb = rtdbRepository ?: throw IllegalStateException("Realtime Database repository unavailable.")
+        rtdb.adminSetUserStatus(targetUid, status, reason, backendBaseUrl).getOrThrow()
+    }
+
+    suspend fun changeUserSubscriptionPlan(
+        targetUid: String,
+        plan: NovaPlanId,
+        planDef: NovaSubscriptionPlan?,
+        backendBaseUrl: String = ""
+    ): Result<Unit> = runCatching {
+        requireVerifiedAdmin()
+        val rtdb = rtdbRepository ?: throw IllegalStateException("Realtime Database repository unavailable.")
+        rtdb.adminChangeUserPlan(targetUid, plan, planDef, backendBaseUrl = backendBaseUrl).getOrThrow()
+    }
+
+    suspend fun updateUserRequestLimits(
+        targetUid: String,
+        dailyLimit: Int,
+        monthlyLimit: Int,
+        backendBaseUrl: String = ""
+    ): Result<Unit> = runCatching {
+        requireVerifiedAdmin()
+        val rtdb = rtdbRepository ?: throw IllegalStateException("Realtime Database repository unavailable.")
+        rtdb.adminUpdateUserLimits(targetUid, dailyLimit, monthlyLimit, backendBaseUrl).getOrThrow()
+    }
+
+    suspend fun extendUserSubscriptionExpiry(
+        targetUid: String,
+        currentExpiryAt: Long,
+        extraDays: Int,
+        backendBaseUrl: String = ""
+    ): Result<Unit> = runCatching {
+        requireVerifiedAdmin()
+        val rtdb = rtdbRepository ?: throw IllegalStateException("Realtime Database repository unavailable.")
+        rtdb.adminExtendUserExpiry(targetUid, currentExpiryAt, extraDays, backendBaseUrl).getOrThrow()
+    }
+
+    suspend fun resetUserUsage(
+        targetUid: String,
+        backendBaseUrl: String = ""
+    ): Result<Unit> = runCatching {
+        requireVerifiedAdmin()
+        val rtdb = rtdbRepository ?: throw IllegalStateException("Realtime Database repository unavailable.")
+        rtdb.adminResetUserUsage(targetUid, backendBaseUrl).getOrThrow()
+    }
+
+    suspend fun saveRtdbSubscriptionPlan(
+        plan: NovaSubscriptionPlan,
+        backendBaseUrl: String = ""
+    ): Result<Unit> = runCatching {
+        requireVerifiedAdmin()
+        val rtdb = rtdbRepository ?: throw IllegalStateException("Realtime Database repository unavailable.")
+        rtdb.adminSavePlan(plan, backendBaseUrl).getOrThrow()
+    }
+
+    suspend fun updateMaintenanceMode(
+        enabled: Boolean,
+        message: String,
+        currentConfig: NovaAppConfig,
+        backendBaseUrl: String = ""
+    ): Result<Unit> = runCatching {
+        requireVerifiedAdmin()
+        val rtdb = rtdbRepository ?: throw IllegalStateException("Realtime Database repository unavailable.")
+        rtdb.adminSetMaintenanceMode(enabled, message, currentConfig, backendBaseUrl).getOrThrow()
     }
 
     suspend fun loadAnalyticsSnapshot(nowMillis: Long = System.currentTimeMillis()): Result<AdminAnalyticsSnapshot> =
@@ -289,8 +392,18 @@ class AdminRepository(
                     )
 
                 else -> AdminRoleStatus.Unauthorized(
-                    "Access denied. Administrator custom claims (`admin: true` or `role: \"admin\"`) are required to view analytics or modify plan settings."
+                    "Access denied. Administrator custom claims (`admin: true` or `role: \"admin\"`) or server-assigned `/nova/adminUids` entry are required."
                 )
+            }
+        }
+
+        fun filterUsers(users: List<NovaUserRecord>, query: String): List<NovaUserRecord> {
+            val q = query.trim().lowercase()
+            if (q.isEmpty()) return users
+            return users.filter { user ->
+                user.email.lowercase().contains(q) ||
+                    user.uid.lowercase().contains(q) ||
+                    user.displayName.lowercase().contains(q)
             }
         }
 

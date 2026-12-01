@@ -1,17 +1,16 @@
 package com.example.services.voice
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
-import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -86,8 +85,12 @@ class NovaVoiceEngine(
 
     private var audioFocusRequest: AudioFocusRequest? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
+    private var becomingNoisyReceiver: BroadcastReceiver? = null
+    private var isNoisyReceiverRegistered: Boolean = false
+    private var isFocusHeldForSpeaking: Boolean = false
     private var onAudioInterruptedCallback: ((String) -> Unit)? = null
     private var onAudioRestoredCallback: (() -> Unit)? = null
+    private var onAudioFocusEventCallback: ((AudioFocusEvent) -> Unit)? = null
     private var latestPartialTranscript: String = ""
     private var activeSessionToken: Long = 0L
     private var sttResultWatchdog: Runnable? = null
@@ -97,20 +100,46 @@ class NovaVoiceEngine(
     private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         mainHandler.post {
             when (focusChange) {
-                AudioManager.AUDIOFOCUS_LOSS,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    // Notification chime or brief navigation prompt: never abort speech or show error.
+                    onAudioFocusEventCallback?.invoke(AudioFocusEvent.LOSS_TRANSIENT_CAN_DUCK)
+                }
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    // Only react if our TTS actually holds audio focus or a real call/external app interrupted
+                    if (_isSpeaking.value) {
+                        stopSpeakingInternal(abandonFocus = false)
+                    }
+                    if (_isListening.value && isPhoneCallActive()) {
+                        cancelListeningInternal(abandonFocus = false)
+                    }
+                    val event = if (isPhoneCallActive()) {
+                        AudioFocusEvent.PHONE_CALL_STARTED
+                    } else {
+                        AudioFocusEvent.LOSS_TRANSIENT
+                    }
+                    onAudioFocusEventCallback?.invoke(event)
+                    if (onAudioFocusEventCallback == null && (_isListening.value || _isSpeaking.value || isFocusHeldForSpeaking)) {
+                        onAudioInterruptedCallback?.invoke("Voice paused briefly for system audio.")
+                    }
+                }
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    // Another app permanently took audio focus (e.g. user started music/video).
+                    isFocusHeldForSpeaking = false
                     val wasActive = _isListening.value || _isSpeaking.value
                     if (_isListening.value) {
-                        cancelListeningInternal()
+                        cancelListeningInternal(abandonFocus = false)
                     }
                     if (_isSpeaking.value) {
                         stopSpeakingInternal(abandonFocus = false)
                     }
-                    if (wasActive) {
-                        onAudioInterruptedCallback?.invoke("Audio interrupted by another app or call.")
+                    abandonAudioFocus()
+                    onAudioFocusEventCallback?.invoke(AudioFocusEvent.LOSS)
+                    if (onAudioFocusEventCallback == null && wasActive) {
+                        onAudioInterruptedCallback?.invoke("Paused because another app started audio playback.")
                     }
                 }
                 AudioManager.AUDIOFOCUS_GAIN -> {
+                    onAudioFocusEventCallback?.invoke(AudioFocusEvent.GAIN)
                     onAudioRestoredCallback?.invoke()
                 }
             }
@@ -140,6 +169,7 @@ class NovaVoiceEngine(
     init {
         initTts()
         registerAudioDeviceMonitor()
+        registerBecomingNoisyReceiver()
     }
 
     fun setAudioInterruptionListener(
@@ -148,6 +178,48 @@ class NovaVoiceEngine(
     ) {
         onAudioInterruptedCallback = onInterrupted
         onAudioRestoredCallback = onRestored
+    }
+
+    fun setAudioFocusEventListener(listener: ((AudioFocusEvent) -> Unit)?) {
+        onAudioFocusEventCallback = listener
+    }
+
+    fun isPhoneCallActive(): Boolean {
+        val am = audioManager ?: return false
+        return try {
+            val mode = am.mode
+            mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun registerBecomingNoisyReceiver() {
+        if (isNoisyReceiverRegistered) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                    mainHandler.post {
+                        if (_isSpeaking.value) {
+                            stopSpeakingInternal(abandonFocus = true)
+                            onAudioFocusEventCallback?.invoke(AudioFocusEvent.BECOMING_NOISY)
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            ContextCompat.registerReceiver(
+                appContext,
+                receiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            becomingNoisyReceiver = receiver
+            isNoisyReceiverRegistered = true
+        } catch (e: Exception) {
+            Log.w(TAG, "ACTION_AUDIO_BECOMING_NOISY registration skipped", e)
+        }
     }
 
     private fun registerAudioDeviceMonitor() {
@@ -165,9 +237,13 @@ class NovaVoiceEngine(
                     if (hadMicOrBtDisconnect && (_isListening.value || _isSpeaking.value)) {
                         Log.w(TAG, "Audio input/headset disconnected during active voice turn; resetting cleanly")
                         if (_isListening.value) {
-                            cancelListeningInternal()
+                            cancelListeningInternal(abandonFocus = false)
                         }
-                        onAudioInterruptedCallback?.invoke("Microphone or headset disconnected. Switching audio route…")
+                        if (onAudioFocusEventCallback != null) {
+                            onAudioFocusEventCallback?.invoke(AudioFocusEvent.AUDIO_ROUTE_CHANGED)
+                        } else {
+                            onAudioInterruptedCallback?.invoke("Audio device changed — switching microphone…")
+                        }
                     }
                 }
             }
@@ -376,37 +452,6 @@ class NovaVoiceEngine(
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    private fun verifyMicrophoneHardwareReady(): Boolean {
-        if (!hasRecordAudioPermission()) return false
-        var probe: AudioRecord? = null
-        return try {
-            val minBuf = AudioRecord.getMinBufferSize(
-                16_000,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            if (minBuf <= 0) return true
-            probe = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                16_000,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf
-            )
-            probe.state == AudioRecord.STATE_INITIALIZED
-        } catch (e: SecurityException) {
-            Log.w(TAG, "AudioRecord permission check failed", e)
-            false
-        } catch (_: Exception) {
-            true
-        } finally {
-            try {
-                probe?.release()
-            } catch (_: Exception) {
-            }
-        }
-    }
-
     fun startListening(
         languagePreference: String,
         onPartialResult: (String) -> Unit,
@@ -436,7 +481,8 @@ class NovaVoiceEngine(
         retryAttempt: Int
     ) {
         mainHandler.post {
-            stopSpeakingInternal()
+            // Strict rule: ensure TTS playback & any TTS audio focus are fully stopped before opening mic.
+            stopSpeakingInternal(abandonFocus = true)
 
             if (!hasRecordAudioPermission()) {
                 _isListening.value = false
@@ -450,12 +496,20 @@ class NovaVoiceEngine(
                 return@post
             }
 
-            if (!verifyMicrophoneHardwareReady()) {
-                onRecoverableError("Microphone is momentarily busy or disconnected. Reconnecting…")
+            // If a real phone call or incoming ringtone is active, wait cleanly instead of fighting for mic.
+            if (isPhoneCallActive()) {
+                _isListening.value = false
+                onAudioFocusEventCallback?.invoke(AudioFocusEvent.PHONE_CALL_STARTED)
+                if (onAudioFocusEventCallback == null) {
+                    onRecoverableError("Paused during active phone call.")
+                }
                 return@post
             }
 
-            requestAudioFocus(forSpeaking = false)
+            // IMPORTANT (Android 15 / Vivo fix): Do NOT request AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+            // or open a competing AudioRecord probe right before SpeechRecognizer.startListening().
+            // Android's RecognitionService acquires its own capture focus; holding our own exclusive
+            // focus request causes immediate self-interruption (AUDIOFOCUS_LOSS_TRANSIENT).
             latestPartialTranscript = ""
             val sessionToken = ++activeSessionToken
 
@@ -645,11 +699,11 @@ class NovaVoiceEngine(
 
     fun cancelListening() {
         mainHandler.post {
-            cancelListeningInternal()
+            cancelListeningInternal(abandonFocus = false)
         }
     }
 
-    private fun cancelListeningInternal() {
+    private fun cancelListeningInternal(abandonFocus: Boolean = false) {
         activeSessionToken++
         cancelSttWatchdog()
         latestPartialTranscript = ""
@@ -662,7 +716,9 @@ class NovaVoiceEngine(
         } finally {
             _isListening.value = false
             _rmsLevel.value = 0f
-            abandonAudioFocus()
+            if (abandonFocus) {
+                abandonAudioFocus()
+            }
         }
     }
 
@@ -740,7 +796,9 @@ class NovaVoiceEngine(
         )
 
         mainHandler.post {
-            stopSpeakingInternal()
+            // Strict rule: microphone MUST be stopped before TTS starts speaking.
+            cancelListeningInternal(abandonFocus = false)
+            stopSpeakingInternal(abandonFocus = false)
             val speechToken = ++activeSpeechToken
             _previewingVoiceId.value = previewTagId
 
@@ -1098,23 +1156,27 @@ class NovaVoiceEngine(
         }
     }
 
-    private fun requestAudioFocus(forSpeaking: Boolean) {
-        val am = audioManager ?: return
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    private fun requestAudioFocus(forSpeaking: Boolean): Boolean {
+        if (!forSpeaking) {
+            // SpeechRecognizer manages capture focus internally on Android 15; avoid self-conflict.
+            return true
+        }
+        val am = audioManager ?: return true
+        return try {
+            val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                // Release any prior focus request before creating a new one
+                audioFocusRequest?.let { oldReq ->
+                    runCatching { am.abandonAudioFocusRequest(oldReq) }
+                }
                 val attrs = AudioAttributes.Builder()
-                    .setUsage(if (forSpeaking) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
-                val focusGain = if (forSpeaking) {
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-                } else {
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
-                }
-                val req = AudioFocusRequest.Builder(focusGain)
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                     .setAudioAttributes(attrs)
                     .setOnAudioFocusChangeListener(audioFocusChangeListener, mainHandler)
-                    .setAcceptsDelayedFocusGain(false)
+                    .setAcceptsDelayedFocusGain(true)
+                    .setWillPauseWhenDucked(false)
                     .build()
                 audioFocusRequest = req
                 am.requestAudioFocus(req)
@@ -1126,12 +1188,16 @@ class NovaVoiceEngine(
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
                 )
             }
+            isFocusHeldForSpeaking = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+            result != AudioManager.AUDIOFOCUS_REQUEST_FAILED
         } catch (e: Exception) {
             Log.w(TAG, "AudioFocus request skipped", e)
+            true
         }
     }
 
     private fun abandonAudioFocus() {
+        isFocusHeldForSpeaking = false
         val am = audioManager ?: return
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1191,12 +1257,21 @@ class NovaVoiceEngine(
             cancelTtsWatchdog()
             onAudioInterruptedCallback = null
             onAudioRestoredCallback = null
+            onAudioFocusEventCallback = null
             pendingSpeechRequest = null
             activeFinalUtteranceId = null
             activeNativeSpeechJob?.cancel()
             activeNativeSpeechJob = null
             nativeAudioSynthesizer.stop()
             engineScope.cancel()
+            try {
+                if (isNoisyReceiverRegistered) {
+                    becomingNoisyReceiver?.let { appContext.unregisterReceiver(it) }
+                    isNoisyReceiverRegistered = false
+                    becomingNoisyReceiver = null
+                }
+            } catch (_: Exception) {
+            }
             try {
                 audioDeviceCallback?.let { audioManager?.unregisterAudioDeviceCallback(it) }
                 audioDeviceCallback = null

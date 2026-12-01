@@ -33,6 +33,8 @@ enum class DeviceActionType(val wireId: String, val displayName: String) {
     GET_DATE_TIME("get_date_time", "Read Date & Time"),
     GET_DEVICE_INFO("get_device_info", "Read Device Model"),
     GET_STORAGE_INFO("get_storage_info", "Read Storage & RAM Info"),
+    SET_DO_NOT_DISTURB("set_do_not_disturb", "Toggle Do Not Disturb"),
+    SET_ALARM("set_alarm", "Set Device Alarm"),
     UNSUPPORTED("unsupported", "Unsupported or Restricted Action");
 
     companion object {

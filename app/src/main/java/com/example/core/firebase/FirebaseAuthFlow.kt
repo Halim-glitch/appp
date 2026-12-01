@@ -153,3 +153,95 @@ fun signOutUser(
         }
     }
 }
+
+fun signInWithEmailFlow(
+    email: String,
+    password: String,
+    scope: CoroutineScope,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit
+) {
+    val cleanEmail = email.trim()
+    if (!isValidEmailFormat(cleanEmail)) {
+        onAuthError("Please enter a valid email address.")
+        return
+    }
+    if (password.length < 6) {
+        onAuthError("Password must be at least 6 characters.")
+        return
+    }
+    scope.launch {
+        try {
+            Firebase.auth.signInWithEmailAndPassword(cleanEmail, password).await()
+            onAuthSuccess()
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Email sign-in failed: ${e.javaClass.simpleName}")
+            onAuthError(e.localizedMessage ?: "Email sign-in failed. Verify your credentials and ensure Email/Password auth is enabled in Firebase Console.")
+        }
+    }
+}
+
+fun registerWithEmailFlow(
+    email: String,
+    password: String,
+    displayName: String?,
+    scope: CoroutineScope,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit
+) {
+    val cleanEmail = email.trim()
+    if (!isValidEmailFormat(cleanEmail)) {
+        onAuthError("Please enter a valid email address.")
+        return
+    }
+    if (password.length < 6) {
+        onAuthError("Password must be at least 6 characters.")
+        return
+    }
+    scope.launch {
+        try {
+            val result = Firebase.auth.createUserWithEmailAndPassword(cleanEmail, password).await()
+            val cleanName = displayName?.trim()?.take(80)
+            if (!cleanName.isNullOrEmpty()) {
+                val update = com.google.firebase.auth.UserProfileChangeRequest.Builder()
+                    .setDisplayName(cleanName)
+                    .build()
+                runCatching { result.user?.updateProfile(update)?.await() }
+            }
+            onAuthSuccess()
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Email registration failed: ${e.javaClass.simpleName}")
+            onAuthError(e.localizedMessage ?: "Registration failed. Ensure Email/Password auth is enabled in Firebase Console.")
+        }
+    }
+}
+
+fun sendPasswordResetFlow(
+    email: String,
+    scope: CoroutineScope,
+    onSent: () -> Unit,
+    onError: (String) -> Unit
+) {
+    val cleanEmail = email.trim()
+    if (!isValidEmailFormat(cleanEmail)) {
+        onError("Enter your account email address first to reset your password.")
+        return
+    }
+    scope.launch {
+        try {
+            Firebase.auth.sendPasswordResetEmail(cleanEmail).await()
+            onSent()
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Password reset failed: ${e.javaClass.simpleName}")
+            onError(e.localizedMessage ?: "Unable to send password reset email.")
+        }
+    }
+}
+
+private fun isValidEmailFormat(email: String): Boolean {
+    return email.length in 5..160 &&
+        email.contains('@') &&
+        email.substringAfter('@').contains('.') &&
+        !email.contains(' ')
+}
+

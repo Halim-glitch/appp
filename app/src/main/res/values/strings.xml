@@ -26,10 +26,21 @@
     <string name="auth_continue_google">Continue with Google</string>
     <string name="auth_register_google">Create Account with Google</string>
     <string name="auth_signing_in">Authenticating with Google…</string>
-    <string name="auth_security_note">Secured by Firebase Auth &amp; Jetpack Credential Manager. Secret API keys are never stored in Firestore.</string>
+    <string name="auth_security_note">Secured by Firebase Auth &amp; Jetpack Credential Manager. Passwords and secret API keys are never stored in Firebase Database.</string>
     <string name="auth_error_missing_client_id">Google Sign-In configuration is missing default_web_client_id.</string>
     <string name="auth_error_unexpected_credential">Unexpected credential returned. Please try again.</string>
     <string name="auth_error_generic">Sign-in failed. Please verify your connection and retry.</string>
+    <string name="auth_email_label">Email Address</string>
+    <string name="auth_email_placeholder">you@example.com</string>
+    <string name="auth_password_label">Password</string>
+    <string name="auth_password_placeholder">Minimum 6 characters</string>
+    <string name="auth_continue_email">Sign In with Email</string>
+    <string name="auth_register_email">Register with Email</string>
+    <string name="auth_forgot_password">Forgot Password?</string>
+    <string name="auth_reset_sent">Password reset email sent. Check your inbox.</string>
+    <string name="auth_or_divider">OR CONTINUE WITH</string>
+    <string name="nova_rtdb_url" translatable="false">https://novaai-7c27d-default-rtdb.firebaseio.com/</string>
+    <string name="nova_functions_base_url" translatable="false"></string>
 
     <!-- Navigation -->
     <string name="nav_home">Home</string>

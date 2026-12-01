@@ -2,6 +2,7 @@ package com.example.services.device
 
 import android.Manifest
 import android.app.AppOpsManager
+import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -87,6 +88,33 @@ class PermissionManager(
         }
     }
 
+    fun isNotificationListenerEnabled(): Boolean =
+        NovaNotificationListenerService.isEnabledInSystem(appContext)
+
+    fun isDndPolicyAccessGranted(): Boolean {
+        return try {
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return false
+            nm.isNotificationPolicyAccessGranted
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isOnboardingSetupCompleted(): Boolean =
+        prefs.getBoolean(PREF_ONBOARDING_COMPLETED, false)
+
+    fun setOnboardingSetupCompleted(completed: Boolean) {
+        prefs.edit().putBoolean(PREF_ONBOARDING_COMPLETED, completed).apply()
+    }
+
+    fun isPermissionSkipped(permissionKey: String): Boolean =
+        prefs.getBoolean("skipped_$permissionKey", false)
+
+    fun setPermissionSkipped(permissionKey: String, skipped: Boolean) {
+        prefs.edit().putBoolean("skipped_$permissionKey", skipped).apply()
+    }
+
     fun isUsageAccessGranted(): Boolean {
         return try {
             val appOps = appContext.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
@@ -146,6 +174,8 @@ class PermissionManager(
         val notifRuntimeSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
         val batteryOptIgnored = isBatteryOptimizationIgnored()
+        val notifListenerEnabled = isNotificationListenerEnabled()
+        val dndPolicyGranted = isDndPolicyAccessGranted()
 
         return listOf(
             // 1. Accessibility Service (Full autonomous screen control, auto-click, typing & scrolling)
@@ -353,12 +383,47 @@ class PermissionManager(
                 },
                 canRequestRuntime = false,
                 settingsTarget = "battery_optimization"
+            ),
+            ManagedPermissionInfo(
+                id = KEY_NOTIFICATION_LISTENER,
+                title = "Notification Listener Access (Optional)",
+                status = if (notifListenerEnabled) {
+                    PermissionAccessStatus.GRANTED
+                } else {
+                    PermissionAccessStatus.OPTIONAL_NOT_ENABLED
+                },
+                purpose = "Optional permission that lets Nova check notification state when you ask—never reads or logs notifications in the background.",
+                instructions = if (notifListenerEnabled) {
+                    "Enabled. Manage anytime in Android Notification Access Settings."
+                } else {
+                    "Optional: Tap Open Settings → Nova AI → Allow notification access."
+                },
+                canRequestRuntime = false,
+                settingsTarget = "notification_listener"
+            ),
+            ManagedPermissionInfo(
+                id = KEY_DND_POLICY,
+                title = "Do Not Disturb Access (Notification Policy)",
+                status = if (dndPolicyGranted) {
+                    PermissionAccessStatus.GRANTED
+                } else {
+                    PermissionAccessStatus.OPTIONAL_NOT_ENABLED
+                },
+                purpose = "Allows Nova to switch Do Not Disturb on or off directly on Android 15 when you ask.",
+                instructions = if (dndPolicyGranted) {
+                    "Granted. Say \"Turn on Do Not Disturb\" or \"DND band karo\"."
+                } else {
+                    "Optional: Tap Open Settings → Nova AI → Allow Do Not Disturb access."
+                },
+                canRequestRuntime = false,
+                settingsTarget = "dnd_policy"
             )
         )
     }
 
     companion object {
         private const val PREFS_NAME = "nova_permission_state"
+        private const val PREF_ONBOARDING_COMPLETED = "onboarding_permissions_completed"
         const val KEY_MICROPHONE = "microphone"
         const val KEY_NOTIFICATIONS = "notifications"
         const val KEY_WRITE_SETTINGS = "write_settings"
@@ -371,5 +436,22 @@ class PermissionManager(
         const val KEY_DEVICE_ADMIN = "device_admin"
         const val KEY_BATTERY_OPTIMIZATION = "battery_optimization"
         const val KEY_CALL_PHONE = "call_phone"
+        const val KEY_NOTIFICATION_LISTENER = "notification_listener"
+        const val KEY_DND_POLICY = "dnd_policy"
+
+        /**
+         * Ordered 9-step core permission checklist for Android 15 setup wizard.
+         */
+        val CORE_SETUP_PERMISSION_IDS: List<String> = listOf(
+            KEY_MICROPHONE,
+            KEY_ACCESSIBILITY,
+            KEY_SCREEN_VISION,
+            KEY_OVERLAY,
+            KEY_NOTIFICATION_LISTENER,
+            KEY_WRITE_SETTINGS,
+            KEY_BATTERY_OPTIMIZATION,
+            KEY_NOTIFICATIONS,
+            KEY_DND_POLICY
+        )
     }
 }

@@ -124,6 +124,8 @@ fun VoiceScreen(
     val studioSettings by viewModel.studioSettingsState.collectAsStateWithLifecycle()
     val isLiveConversationMode by viewModel.isLiveConversationMode.collectAsStateWithLifecycle()
     val isSpeakerMuted by viewModel.isSpeakerMuted.collectAsStateWithLifecycle()
+    val voiceLoopState by viewModel.voiceLoopState.collectAsStateWithLifecycle()
+    val transientStatusNotice by viewModel.transientStatusNotice.collectAsStateWithLifecycle()
     val novaColors = NovaThemeDefaults.colors
 
     val activeCallsign = studioSettings.resolvedCallsign
@@ -192,24 +194,32 @@ fun VoiceScreen(
         }
     }
 
-    val statusText = when (orbState) {
-        OrbState.IDLE -> stringResource(R.string.orb_status_idle)
-        OrbState.LISTENING -> stringResource(R.string.orb_status_listening)
-        OrbState.THINKING -> stringResource(R.string.orb_status_thinking)
-        OrbState.SPEAKING -> stringResource(R.string.orb_status_speaking)
-        OrbState.EXECUTING -> stringResource(R.string.orb_status_executing)
-        OrbState.CONFIRMING -> stringResource(R.string.orb_status_confirming)
-        OrbState.ERROR -> stringResource(R.string.orb_status_error)
+    val statusText = when (voiceLoopState) {
+        com.example.services.voice.VoiceLoopState.WAITING_FOR_AUDIO_FOCUS -> "AUDIO PAUSED"
+        com.example.services.voice.VoiceLoopState.RESUMING -> "RESUMING…"
+        else -> when (orbState) {
+            OrbState.IDLE -> stringResource(R.string.orb_status_idle)
+            OrbState.LISTENING -> stringResource(R.string.orb_status_listening)
+            OrbState.THINKING -> stringResource(R.string.orb_status_thinking)
+            OrbState.SPEAKING -> stringResource(R.string.orb_status_speaking)
+            OrbState.EXECUTING -> stringResource(R.string.orb_status_executing)
+            OrbState.CONFIRMING -> stringResource(R.string.orb_status_confirming)
+            OrbState.ERROR -> stringResource(R.string.orb_status_error)
+        }
     }
 
-    val statusColor = when (orbState) {
-        OrbState.IDLE -> novaColors.neonCyan
-        OrbState.LISTENING -> novaColors.statusOnline
-        OrbState.THINKING -> novaColors.electricPurple
-        OrbState.SPEAKING -> novaColors.electricLavender
-        OrbState.EXECUTING -> novaColors.statusOnline
-        OrbState.CONFIRMING -> novaColors.statusWarning
-        OrbState.ERROR -> MaterialTheme.colorScheme.error
+    val statusColor = when (voiceLoopState) {
+        com.example.services.voice.VoiceLoopState.WAITING_FOR_AUDIO_FOCUS -> novaColors.statusWarning
+        com.example.services.voice.VoiceLoopState.RESUMING -> novaColors.neonCyan
+        else -> when (orbState) {
+            OrbState.IDLE -> novaColors.neonCyan
+            OrbState.LISTENING -> novaColors.statusOnline
+            OrbState.THINKING -> novaColors.electricPurple
+            OrbState.SPEAKING -> novaColors.electricLavender
+            OrbState.EXECUTING -> novaColors.statusOnline
+            OrbState.CONFIRMING -> novaColors.statusWarning
+            OrbState.ERROR -> MaterialTheme.colorScheme.error
+        }
     }
 
     Box(
@@ -389,6 +399,35 @@ fun VoiceScreen(
                         message = actionError!!,
                         onRetry = { viewModel.clearError() }
                     )
+                }
+            } else if (!transientStatusNotice.isNullOrBlank()) {
+                item {
+                    GlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voice_transient_status_card"),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            NovaStatusPill(
+                                label = if (voiceLoopState == com.example.services.voice.VoiceLoopState.WAITING_FOR_AUDIO_FOCUS) {
+                                    "PAUSED"
+                                } else {
+                                    "VOICE"
+                                },
+                                dotColor = statusColor
+                            )
+                            Text(
+                                text = transientStatusNotice.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
 

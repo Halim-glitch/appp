@@ -12,10 +12,15 @@
 import { onRequest } from "firebase-functions/v2/https";
 import { initializeApp } from "firebase-admin/app";
 import { getAuth, DecodedIdToken } from "firebase-admin/auth";
+import { getDatabase, ServerValue } from "firebase-admin/database";
 import { getFirestore, FieldValue, Timestamp } from "firebase-admin/firestore";
 import { SecretManagerServiceClient } from "@google-cloud/secret-manager";
+import crypto from "crypto";
 
-initializeApp();
+const RTDB_URL =
+  process.env.NOVA_RTDB_URL || "https://novaai-7c27d-default-rtdb.firebaseio.com/";
+
+initializeApp({ databaseURL: RTDB_URL });
 const secretClient = new SecretManagerServiceClient();
 const FIRESTORE_DB_ID =
   process.env.NOVA_FIRESTORE_DB_ID || "ai-studio-android-novaai-7a936082-b360-4674-8fd8-37a00dda0ea8";
@@ -23,6 +28,10 @@ const ANDROID_PACKAGE_NAME = process.env.NOVA_ANDROID_PACKAGE || "com.aistudio.n
 
 function db() {
   return getFirestore(FIRESTORE_DB_ID);
+}
+
+function rtdb() {
+  return getDatabase();
 }
 
 interface KeySlotState {
@@ -543,3 +552,537 @@ export const adminAnalyticsSummary = onRequest({ cors: false }, async (req, res)
     })),
   });
 });
+
+// ================================================================================================
+// NOVA AI — FIREBASE REALTIME DATABASE (/nova) AUTHORITATIVE SAAS BACKEND
+// ================================================================================================
+
+const ALLOWED_RTDB_PLANS = new Set(["free", "basic", "pro", "premium"]);
+const ALLOWED_ACCOUNT_STATUSES = new Set(["active", "disabled", "blocked", "expired"]);
+const MILLIS_PER_DAY = 86_400_000;
+
+function utcDayKey(nowMs: number): string {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+function utcMonthKey(nowMs: number): string {
+  return new Date(nowMs).toISOString().slice(0, 7);
+}
+
+async function isVerifiedRtdbAdmin(decoded: DecodedIdToken): Promise<boolean> {
+  if (isVerifiedAdmin(decoded)) return true;
+  const snap = await rtdb().ref(`nova/adminUids/${decoded.uid}`).get();
+  return snap.val() === true;
+}
+
+/**
+ * Authoritative user initializer under `/nova/users/{uid}`.
+ * Clients NEVER set their own status, plan, or request limits.
+ */
+export const bootstrapNovaUser = onRequest({ cors: false, timeoutSeconds: 20 }, async (req, res) => {
+  if (req.method !== "POST") {
+    res.status(405).json({ error: "Method not allowed" });
+    return;
+  }
+  const decoded = await verifyBearerToken(req.headers.authorization);
+  if (!decoded) {
+    res.status(401).json({ error: "Authentication required." });
+    return;
+  }
+
+  const rawDisplayName = typeof req.body?.displayName === "string" ? req.body.displayName.trim().slice(0, 80) : "";
+  const safeName = rawDisplayName || decoded.name || (decoded.email ? decoded.email.split("@")[0] : "Nova User");
+
+  const [cfgSnap, userSnap] = await Promise.all([
+    rtdb().ref("nova/appConfig").get(),
+    rtdb().ref(`nova/users/${decoded.uid}`).get(),
+  ]);
+  const defaultPlanId = ALLOWED_RTDB_PLANS.has(String(cfgSnap.val()?.defaultPlan || "free"))
+    ? String(cfgSnap.val()?.defaultPlan || "free")
+    : "free";
+  const planSnap = await rtdb().ref(`nova/plans/${defaultPlanId}`).get();
+  const planData = planSnap.val() || {};
+  const now = Date.now();
+
+  if (!userSnap.exists()) {
+    await rtdb().ref(`nova/users/${decoded.uid}`).set({
+      uid: decoded.uid,
+      email: decoded.email || "",
+      displayName: safeName,
+      accountStatus: "active",
+      statusReason: "",
+      registeredAt: ServerValue.TIMESTAMP,
+      lastActiveAt: ServerValue.TIMESTAMP,
+      subscriptionPlan: defaultPlanId,
+      subscriptionStartAt: now,
+      subscriptionExpiryAt: 0,
+      dailyRequestLimit: Number(planData.dailyRequestLimit ?? 100),
+      monthlyRequestLimit: Number(planData.monthlyRequestLimit ?? 2000),
+      totalRequestCount: 0,
+      dailyUsage: 0,
+      monthlyUsage: 0,
+      successfulRequests: 0,
+      failedRequests: 0,
+      dailyResetDate: utcDayKey(now),
+      monthlyResetKey: utcMonthKey(now),
+    });
+  } else {
+    await rtdb().ref(`nova/users/${decoded.uid}`).update({
+      email: decoded.email || userSnap.val()?.email || "",
+      displayName: safeName,
+      lastActiveAt: ServerValue.TIMESTAMP,
+    });
+  }
+
+  res.status(200).json({ initialized: true, uid: decoded.uid });
+});
+
+/**
+ * Authoritative protected AI gateway backed by Realtime Database `/nova`:
+ * 1. Verifies Firebase Auth ID token
+ * 2. Validates maintenance mode, accountStatus (active/disabled/blocked/expired), plan & expiry using server clock
+ * 3. Acquires per-user concurrency lock under `/nova/requestLocks/{uid}`
+ * 4. Runs atomic RTDB transaction on `/nova/users/{uid}` enforcing daily & monthly limits with automatic UTC resets
+ * 5. Calls Gemini using server-side Secret Manager API keys
+ * 6. Records metadata-only usage telemetry under `/nova/usage/{uid}/{eventId}` (never stores private chat transcripts)
+ */
+export const novaProtectedAiRequest = onRequest({ cors: false, timeoutSeconds: 60 }, async (req, res) => {
+  if (req.method !== "POST") {
+    res.status(405).json({ error: "Method not allowed" });
+    return;
+  }
+  const decoded = await verifyBearerToken(req.headers.authorization);
+  if (!decoded) {
+    res.status(401).json({ error: "Invalid or missing Firebase Auth token." });
+    return;
+  }
+
+  const { prompt, model = "gemini-3.8-flash", requestType = "chat", systemInstruction } = req.body || {};
+  if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 16_000) {
+    res.status(400).json({ error: "Prompt must be a non-empty string up to 16,000 characters." });
+    return;
+  }
+  if (typeof model !== "string" || !ALLOWED_GEMINI_MODELS.has(model)) {
+    res.status(400).json({ error: "Unsupported model identifier." });
+    return;
+  }
+  const safeReqType = requestType === "voice" ? "voice" : "chat";
+
+  const [cfgSnap, isAdmin, plansSnap] = await Promise.all([
+    rtdb().ref("nova/appConfig").get(),
+    isVerifiedRtdbAdmin(decoded),
+    rtdb().ref("nova/plans").get(),
+  ]);
+  const appConfig = cfgSnap.val() || {};
+  if (appConfig.maintenanceMode === true && !isAdmin) {
+    res.status(503).json({
+      error: appConfig.maintenanceMessage || "Nova AI is in maintenance mode.",
+      code: "maintenance_mode",
+    });
+    return;
+  }
+
+  const now = Date.now();
+  const today = utcDayKey(now);
+  const month = utcMonthKey(now);
+  const plans = plansSnap.val() || {};
+
+  // Concurrency lock under /nova/requestLocks/{uid}
+  const lockRef = rtdb().ref(`nova/requestLocks/${decoded.uid}`);
+  const lockTx = await lockRef.transaction((current) => {
+    if (current && current.lockedUntil && Number(current.lockedUntil) > now) {
+      return; // Abort: concurrent request already in flight
+    }
+    return { lockedAt: now, lockedUntil: now + 25_000 };
+  });
+  if (!lockTx.committed) {
+    res.status(429).json({ error: "Another AI request is already in progress. Please wait a moment." });
+    return;
+  }
+
+  try {
+    // Atomic quota & account-status transaction on /nova/users/{uid}
+    const userRef = rtdb().ref(`nova/users/${decoded.uid}`);
+    let denial: { status: number; code: string; error: string } | null = null;
+    let updatedLimits = { dailyUsed: 0, dailyLimit: 100, monthlyUsed: 0, monthlyLimit: 2000 };
+
+    const txResult = await userRef.transaction((current) => {
+      const user = current || {
+        uid: decoded.uid,
+        email: decoded.email || "",
+        displayName: decoded.name || "Nova User",
+        accountStatus: "active",
+        subscriptionPlan: "free",
+        registeredAt: now,
+        dailyRequestLimit: 100,
+        monthlyRequestLimit: 2000,
+        totalRequestCount: 0,
+        dailyUsage: 0,
+        monthlyUsage: 0,
+        successfulRequests: 0,
+        failedRequests: 0,
+        dailyResetDate: today,
+        monthlyResetKey: month,
+      };
+
+      const status = String(user.accountStatus || "active").toLowerCase();
+      if (status === "blocked") {
+        denial = { status: 403, code: "account_blocked", error: user.statusReason || "Your account has been blocked by an administrator." };
+        return;
+      }
+      if (status === "disabled") {
+        denial = { status: 403, code: "account_disabled", error: user.statusReason || "Your account is disabled by an administrator." };
+        return;
+      }
+
+      const planId = ALLOWED_RTDB_PLANS.has(String(user.subscriptionPlan || "free"))
+        ? String(user.subscriptionPlan || "free")
+        : "free";
+      const expiryAt = Number(user.subscriptionExpiryAt || 0);
+      if (planId !== "free" && expiryAt > 0 && expiryAt <= now) {
+        user.accountStatus = "expired";
+        denial = { status: 402, code: "subscription_expired", error: "Your subscription has expired. Please renew to continue." };
+        return user;
+      }
+      if (status === "expired") {
+        denial = { status: 402, code: "subscription_expired", error: "Your subscription has expired." };
+        return;
+      }
+
+      const planDef = plans[planId] || {};
+      if (planDef.enabled === false && !isAdmin) {
+        denial = { status: 403, code: "plan_disabled", error: "Your current plan is temporarily disabled." };
+        return;
+      }
+
+      const dailyLimit = Number(user.dailyRequestLimit || planDef.dailyRequestLimit || 100);
+      const monthlyLimit = Number(user.monthlyRequestLimit || planDef.monthlyRequestLimit || 2000);
+      const currentDaily = user.dailyResetDate === today ? Number(user.dailyUsage || 0) : 0;
+      const currentMonthly = user.monthlyResetKey === month ? Number(user.monthlyUsage || 0) : 0;
+
+      if (!isAdmin && currentDaily >= dailyLimit) {
+        denial = { status: 429, code: "daily_quota_exceeded", error: `Daily request limit reached (${currentDaily}/${dailyLimit}). Resets at UTC midnight.` };
+        return;
+      }
+      if (!isAdmin && currentMonthly >= monthlyLimit) {
+        denial = { status: 429, code: "monthly_quota_exceeded", error: `Monthly request limit reached (${currentMonthly}/${monthlyLimit}).` };
+        return;
+      }
+
+      user.dailyResetDate = today;
+      user.monthlyResetKey = month;
+      user.dailyUsage = currentDaily + 1;
+      user.monthlyUsage = currentMonthly + 1;
+      user.totalRequestCount = Number(user.totalRequestCount || 0) + 1;
+      user.lastActiveAt = now;
+      updatedLimits = {
+        dailyUsed: user.dailyUsage,
+        dailyLimit,
+        monthlyUsed: user.monthlyUsage,
+        monthlyLimit,
+      };
+      return user;
+    });
+
+    if (denial) {
+      const d = denial as { status: number; code: string; error: string };
+      res.status(d.status).json({ error: d.error, code: d.code });
+      return;
+    }
+    if (!txResult.committed) {
+      res.status(503).json({ error: "Could not reserve request quota. Please retry." });
+      return;
+    }
+
+    // Execute Gemini upstream using server-side Secret Manager pool
+    const attempted = new Set<string>();
+    let replyText = "";
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let totalTokens = 0;
+    let succeeded = false;
+
+    while (true) {
+      const slot = pickNextSlot(Date.now());
+      if (!slot || attempted.has(slot.keyId)) break;
+      attempted.add(slot.keyId);
+      try {
+        const apiKey = await resolveSecretValue(slot.secretResourceName);
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+        const upstream = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+          body: JSON.stringify({
+            systemInstruction: systemInstruction ? { parts: [{ text: String(systemInstruction).slice(0, 4000) }] } : undefined,
+            contents: [{ role: "user", parts: [{ text: prompt.trim() }] }],
+          }),
+        });
+        if (!upstream.ok) {
+          slot.errorCount += 1;
+          slot.status = upstream.status === 429 ? "QUOTA_EXCEEDED" : "COOLDOWN";
+          slot.cooldownUntilMs = Date.now() + (upstream.status === 429 ? 60_000 : 15_000);
+          continue;
+        }
+        const data: any = await upstream.json();
+        replyText = data?.candidates?.[0]?.content?.parts?.map((p: any) => p?.text || "").join("") || "";
+        inputTokens = Number(data?.usageMetadata?.promptTokenCount || 0);
+        outputTokens = Number(data?.usageMetadata?.candidatesTokenCount || 0);
+        totalTokens = Number(data?.usageMetadata?.totalTokenCount || inputTokens + outputTokens);
+        slot.usageCount += 1;
+        slot.status = "ACTIVE";
+        succeeded = true;
+        break;
+      } catch {
+        slot.errorCount += 1;
+        slot.status = "COOLDOWN";
+        slot.cooldownUntilMs = Date.now() + 15_000;
+      }
+    }
+
+    // Record success/failure counters & metadata-only usage log under /nova/usage/{uid}
+    const counterField = succeeded ? "successfulRequests" : "failedRequests";
+    await userRef.child(counterField).transaction((v) => Number(v || 0) + 1);
+    const estimatedCostUsd = Number(((totalTokens / 1_000_000) * 0.35).toFixed(6));
+    await rtdb().ref(`nova/usage/${decoded.uid}`).push({
+      uid: decoded.uid,
+      provider: "gemini",
+      modelName: model,
+      requestType: safeReqType,
+      timestamp: ServerValue.TIMESTAMP,
+      success: succeeded,
+      inputTokens,
+      outputTokens,
+      totalTokens,
+      estimatedCostUsd,
+    });
+
+    if (!succeeded) {
+      res.status(503).json({ error: "AI provider is temporarily unavailable. Please try again." });
+      return;
+    }
+
+    res.status(200).json({
+      text: replyText,
+      model,
+      totalTokens,
+      ...updatedLimits,
+    });
+  } finally {
+    await lockRef.remove().catch(() => undefined);
+  }
+});
+
+/**
+ * Verified Admin endpoint for managing users under `/nova/users/{targetUid}`:
+ * actions: set_status | change_plan | set_limits | extend_expiry | reset_usage
+ */
+export const adminManageUser = onRequest({ cors: false, timeoutSeconds: 30 }, async (req, res) => {
+  if (req.method !== "POST") {
+    res.status(405).json({ error: "Method not allowed" });
+    return;
+  }
+  const decoded = await verifyBearerToken(req.headers.authorization);
+  if (!decoded || !(await isVerifiedRtdbAdmin(decoded))) {
+    res.status(403).json({ error: "Administrator privileges required." });
+    return;
+  }
+
+  const { action, targetUid } = req.body || {};
+  if (typeof targetUid !== "string" || !SAFE_UID_REGEX.test(targetUid)) {
+    res.status(400).json({ error: "Valid targetUid is required." });
+    return;
+  }
+
+  const userRef = rtdb().ref(`nova/users/${targetUid}`);
+  const now = Date.now();
+
+  if (action === "set_status") {
+    const status = String(req.body.accountStatus || "").toLowerCase();
+    if (!ALLOWED_ACCOUNT_STATUSES.has(status)) {
+      res.status(400).json({ error: "Invalid accountStatus." });
+      return;
+    }
+    const reason = typeof req.body.statusReason === "string" ? req.body.statusReason.trim().slice(0, 200) : "";
+    await userRef.update({ accountStatus: status, statusReason: reason });
+    res.status(200).json({ updated: true, targetUid, accountStatus: status });
+    return;
+  }
+
+  if (action === "change_plan") {
+    const planId = String(req.body.subscriptionPlan || "").toLowerCase();
+    if (!ALLOWED_RTDB_PLANS.has(planId)) {
+      res.status(400).json({ error: "Invalid subscriptionPlan." });
+      return;
+    }
+    const durationDays = Math.max(0, Math.min(3650, Number(req.body.durationDays ?? 30)));
+    const dailyLimit = Math.max(0, Math.min(1_000_000, Number(req.body.dailyRequestLimit ?? 100)));
+    const monthlyLimit = Math.max(dailyLimit, Math.min(30_000_000, Number(req.body.monthlyRequestLimit ?? 2000)));
+    const expiryAt = planId === "free" || durationDays === 0 ? 0 : now + durationDays * MILLIS_PER_DAY;
+    await userRef.update({
+      subscriptionPlan: planId,
+      subscriptionStartAt: now,
+      subscriptionExpiryAt: expiryAt,
+      dailyRequestLimit: dailyLimit,
+      monthlyRequestLimit: monthlyLimit,
+      accountStatus: "active",
+      statusReason: "",
+    });
+    res.status(200).json({ updated: true, targetUid, subscriptionPlan: planId, subscriptionExpiryAt: expiryAt });
+    return;
+  }
+
+  if (action === "set_limits") {
+    const dailyLimit = Math.max(0, Math.min(1_000_000, Number(req.body.dailyRequestLimit)));
+    const monthlyLimit = Math.max(dailyLimit, Math.min(30_000_000, Number(req.body.monthlyRequestLimit)));
+    await userRef.update({ dailyRequestLimit: dailyLimit, monthlyRequestLimit: monthlyLimit });
+    res.status(200).json({ updated: true, targetUid, dailyRequestLimit: dailyLimit, monthlyRequestLimit: monthlyLimit });
+    return;
+  }
+
+  if (action === "extend_expiry") {
+    const extraDays = Math.max(1, Math.min(3650, Number(req.body.extraDays ?? 30)));
+    const snap = await userRef.child("subscriptionExpiryAt").get();
+    const base = Math.max(now, Number(snap.val() || 0));
+    const nextExpiry = base + extraDays * MILLIS_PER_DAY;
+    await userRef.update({ subscriptionExpiryAt: nextExpiry, accountStatus: "active", statusReason: "" });
+    res.status(200).json({ updated: true, targetUid, subscriptionExpiryAt: nextExpiry });
+    return;
+  }
+
+  if (action === "reset_usage") {
+    await userRef.update({
+      dailyUsage: 0,
+      monthlyUsage: 0,
+      dailyResetDate: utcDayKey(now),
+      monthlyResetKey: utcMonthKey(now),
+    });
+    res.status(200).json({ updated: true, targetUid, reset: true });
+    return;
+  }
+
+  res.status(400).json({ error: "Unsupported admin action." });
+});
+
+/**
+ * Verified Admin endpoint to configure or enable/disable plans under `/nova/plans/{planId}`.
+ */
+export const adminManagePlan = onRequest({ cors: false, timeoutSeconds: 20 }, async (req, res) => {
+  if (req.method !== "POST") {
+    res.status(405).json({ error: "Method not allowed" });
+    return;
+  }
+  const decoded = await verifyBearerToken(req.headers.authorization);
+  if (!decoded || !(await isVerifiedRtdbAdmin(decoded))) {
+    res.status(403).json({ error: "Administrator privileges required." });
+    return;
+  }
+
+  const planId = String(req.body?.planId || "").toLowerCase();
+  if (!ALLOWED_RTDB_PLANS.has(planId)) {
+    res.status(400).json({ error: "Invalid planId." });
+    return;
+  }
+  const dailyLimit = Math.max(0, Math.min(1_000_000, Number(req.body.dailyRequestLimit ?? 100)));
+  const monthlyLimit = Math.max(dailyLimit, Math.min(30_000_000, Number(req.body.monthlyRequestLimit ?? 2000)));
+  const durationDays = Math.max(0, Math.min(3650, Number(req.body.durationDays ?? 30)));
+  const price = Math.max(0, Number(req.body.price ?? 0));
+
+  await rtdb().ref(`nova/plans/${planId}`).update({
+    planId,
+    name: String(req.body.name || planId).trim().slice(0, 40),
+    price,
+    currency: String(req.body.currency || "USD").trim().slice(0, 6),
+    billingPeriod: String(req.body.billingPeriod || "monthly").trim().slice(0, 24),
+    dailyRequestLimit: dailyLimit,
+    monthlyRequestLimit: monthlyLimit,
+    durationDays,
+    enabled: Boolean(req.body.enabled),
+  });
+  res.status(200).json({ updated: true, planId });
+});
+
+/**
+ * Verified Admin endpoint to toggle maintenance mode and runtime config under `/nova/appConfig`.
+ */
+export const adminManageAppConfig = onRequest({ cors: false, timeoutSeconds: 20 }, async (req, res) => {
+  if (req.method !== "POST") {
+    res.status(405).json({ error: "Method not allowed" });
+    return;
+  }
+  const decoded = await verifyBearerToken(req.headers.authorization);
+  if (!decoded || !(await isVerifiedRtdbAdmin(decoded))) {
+    res.status(403).json({ error: "Administrator privileges required." });
+    return;
+  }
+
+  const maintenanceMode = Boolean(req.body?.maintenanceMode);
+  const maintenanceMessage = String(req.body?.maintenanceMessage || "Nova AI is undergoing maintenance.")
+    .trim()
+    .slice(0, 240);
+
+  await rtdb().ref("nova/appConfig").update({
+    maintenanceMode,
+    maintenanceMessage,
+    updatedAt: ServerValue.TIMESTAMP,
+  });
+  res.status(200).json({ updated: true, maintenanceMode });
+});
+
+/**
+ * Generates, rotates, or revokes hashed user API keys under `/nova/apiKeyHashes/{keyId}`.
+ * Stores ONLY the SHA-256 hash — raw keys are returned ONCE on creation/rotation and never stored.
+ */
+export const manageUserApiKey = onRequest({ cors: false, timeoutSeconds: 20 }, async (req, res) => {
+  if (req.method !== "POST") {
+    res.status(405).json({ error: "Method not allowed" });
+    return;
+  }
+  const decoded = await verifyBearerToken(req.headers.authorization);
+  if (!decoded) {
+    res.status(401).json({ error: "Authentication required." });
+    return;
+  }
+
+  const { action, keyId, label = "Personal Key" } = req.body || {};
+
+  if (action === "create" || action === "rotate") {
+    if (action === "rotate" && typeof keyId === "string" && SAFE_UID_REGEX.test(keyId)) {
+      const existing = await rtdb().ref(`nova/apiKeyHashes/${keyId}`).get();
+      if (existing.exists() && existing.val()?.uid === decoded.uid) {
+        await rtdb().ref(`nova/apiKeyHashes/${keyId}`).update({ revoked: true });
+      }
+    }
+    const rawKey = `nova_live_${crypto.randomBytes(24).toString("hex")}`;
+    const sha256Hash = crypto.createHash("sha256").update(rawKey, "utf8").digest("hex");
+    const newKeyId = `key_${crypto.randomBytes(8).toString("hex")}`;
+    await rtdb().ref(`nova/apiKeyHashes/${newKeyId}`).set({
+      keyId: newKeyId,
+      uid: decoded.uid,
+      label: String(label).trim().slice(0, 60) || "Personal Key",
+      sha256Hash,
+      prefix: `${rawKey.slice(0, 14)}…`,
+      revoked: false,
+      rotatedFromKeyId: action === "rotate" && typeof keyId === "string" ? keyId : "",
+      createdAt: ServerValue.TIMESTAMP,
+      lastUsedAt: 0,
+      requestCount: 0,
+    });
+    res.status(200).json({ keyId: newKeyId, rawKey, prefix: `${rawKey.slice(0, 14)}…` });
+    return;
+  }
+
+  if (action === "revoke" && typeof keyId === "string" && SAFE_UID_REGEX.test(keyId)) {
+    const ref = rtdb().ref(`nova/apiKeyHashes/${keyId}`);
+    const snap = await ref.get();
+    if (!snap.exists() || (snap.val()?.uid !== decoded.uid && !(await isVerifiedRtdbAdmin(decoded)))) {
+      res.status(403).json({ error: "Not authorized to revoke this key." });
+      return;
+    }
+    await ref.update({ revoked: true });
+    res.status(200).json({ revoked: true, keyId });
+    return;
+  }
+
+  res.status(400).json({ error: "Invalid API key action." });
+});
+

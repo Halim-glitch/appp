@@ -16,6 +16,8 @@ import com.example.services.ai.AiRequestConfig
 import com.example.services.ai.AiServiceException
 import com.example.services.ai.AiStreamEvent
 import com.example.services.ai.NovaAiOrchestrator
+import com.example.services.rtdb.NovaAccessGateResult
+import com.example.services.rtdb.NovaAccountSessionManager
 import com.example.services.subscription.FeatureAccessDecision
 import com.example.services.subscription.PremiumFeature
 import com.example.services.subscription.SubscriptionManager
@@ -43,7 +45,8 @@ class ChatViewModel(
     private val currentUserId: String,
     private val subscriptionManager: SubscriptionManager? = null,
     private val voiceEngine: NovaVoiceEngine? = null,
-    localStudioStore: LocalNovaPreferencesStore? = null
+    localStudioStore: LocalNovaPreferencesStore? = null,
+    private val accountSessionManager: NovaAccountSessionManager? = null
 ) : ViewModel() {
 
     val studioSettingsState: StateFlow<LocalStudioSettings> =
@@ -410,6 +413,15 @@ class ChatViewModel(
         priorMessages: List<ChatMessage>
     ) {
         val prefs = preferencesState.value
+        val rtdbGate = accountSessionManager?.checkAccessBeforeAiRequest(currentUserId)
+        if (rtdbGate is NovaAccessGateResult.Blocked) {
+            _actionError.value = rtdbGate.message
+            if (rtdbGate.isQuotaExceeded || rtdbGate.isExpired) {
+                _upgradePromptReason.value = rtdbGate.message
+            }
+            return
+        }
+
         val accessDecision = subscriptionManager?.checkFeatureAccess(
             feature = PremiumFeature.BASIC_AI_CHAT,
             requestedModelId = prefs.preferredModel,
@@ -471,15 +483,28 @@ class ChatViewModel(
 
         var completedText = ""
         try {
-            aiOrchestrator.streamReply(prompt = prompt, config = config).collect { event ->
-                when (event) {
-                    is AiStreamEvent.Chunk -> {
-                        _streamingResponse.value = event.accumulatedText
-                    }
+            val trustedBackendUrl = accountSessionManager?.resolvedBackendBaseUrl().orEmpty()
+            if (trustedBackendUrl.isNotBlank() && accountSessionManager != null) {
+                val backendRes = accountSessionManager.repository.executeProtectedBackendAiRequest(
+                    backendBaseUrl = trustedBackendUrl,
+                    prompt = prompt,
+                    modelName = prefs.preferredModel,
+                    requestType = "chat",
+                    systemInstruction = studio.effectiveSystemPersonaPrompt()
+                ).getOrThrow()
+                completedText = backendRes.text
+                _streamingResponse.value = completedText
+            } else {
+                aiOrchestrator.streamReply(prompt = prompt, config = config).collect { event ->
+                    when (event) {
+                        is AiStreamEvent.Chunk -> {
+                            _streamingResponse.value = event.accumulatedText
+                        }
 
-                    is AiStreamEvent.Completed -> {
-                        completedText = event.fullText
-                        _streamingResponse.value = event.fullText
+                        is AiStreamEvent.Completed -> {
+                            completedText = event.fullText
+                            _streamingResponse.value = event.fullText
+                        }
                     }
                 }
             }

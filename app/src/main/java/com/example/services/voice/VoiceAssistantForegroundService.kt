@@ -63,6 +63,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Persistent Android Foreground Service for Hands-Free Background Wake-Word Detection
@@ -166,22 +167,44 @@ class VoiceAssistantForegroundService : Service() {
             )
         )
         voiceEngine = NovaVoiceEngine(applicationContext, userKeyRepository).apply {
-            setAudioInterruptionListener(
-                onInterrupted = {
-                    if (!isDestroyed && phase == ListenPhase.SPEAKING) {
-                        phase = ListenPhase.IDLE
-                        if (!isPausedForForegroundApp) {
-                            consecutiveIdleOrErrorCycles++
-                            scheduleAdaptiveWakeRestart(isNetworkError = false)
+            setAudioFocusEventListener { event ->
+                when (event) {
+                    AudioFocusEvent.LOSS_TRANSIENT_CAN_DUCK -> Unit
+                    AudioFocusEvent.LOSS_TRANSIENT,
+                    AudioFocusEvent.PHONE_CALL_STARTED -> {
+                        if (!isDestroyed && (phase == ListenPhase.SPEAKING || phase == ListenPhase.WAKE_WORD || phase == ListenPhase.COMMAND_CAPTURE)) {
+                            phase = ListenPhase.IDLE
+                            VoiceSessionCoordinator.releaseBackgroundService()
+                            if (!isPausedForForegroundApp) {
+                                consecutiveIdleOrErrorCycles++
+                                scheduleAdaptiveWakeRestart(isNetworkError = false)
+                            }
                         }
                     }
-                },
-                onRestored = {
-                    if (!isDestroyed && !isPausedForForegroundApp && phase == ListenPhase.IDLE) {
-                        scheduleWakeRestart(delayMs = 800L)
+                    AudioFocusEvent.LOSS -> {
+                        if (!isDestroyed) {
+                            phase = ListenPhase.IDLE
+                            VoiceSessionCoordinator.releaseBackgroundService()
+                            if (!isPausedForForegroundApp) {
+                                scheduleWakeRestart(delayMs = 4_000L)
+                            }
+                        }
+                    }
+                    AudioFocusEvent.GAIN,
+                    AudioFocusEvent.PHONE_CALL_ENDED -> {
+                        if (!isDestroyed && !isPausedForForegroundApp && phase == ListenPhase.IDLE) {
+                            scheduleWakeRestart(delayMs = 800L)
+                        }
+                    }
+                    AudioFocusEvent.BECOMING_NOISY,
+                    AudioFocusEvent.AUDIO_ROUTE_CHANGED -> {
+                        if (!isDestroyed && !isPausedForForegroundApp && phase != ListenPhase.PROCESSING) {
+                            phase = ListenPhase.IDLE
+                            scheduleWakeRestart(delayMs = 700L)
+                        }
                     }
                 }
-            )
+            }
         }
 
         settingsObserverJob = serviceScope.launch {
@@ -248,16 +271,20 @@ class VoiceAssistantForegroundService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                if (!promoteToForeground()) {
-                    _isRunning.value = false
-                    stopSelf()
-                    return START_NOT_STICKY
+                if (!_isRunning.value) {
+                    if (!promoteToForeground()) {
+                        _isRunning.value = false
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
+                    _isRunning.value = true
                 }
-                _isRunning.value = true
                 isPausedForForegroundApp = false
                 _activeStatus.value = "Listening for \"Hey ${currentSettings.resolvedCallsign}\""
                 updateOngoingNotification(currentNotificationSubtitle())
-                scheduleWakeRestart(delayMs = 350L)
+                if (phase == ListenPhase.IDLE) {
+                    scheduleWakeRestart(delayMs = 350L)
+                }
                 return START_STICKY
             }
         }
@@ -468,10 +495,12 @@ class VoiceAssistantForegroundService : Service() {
             val brandName = settings.resolvedBrandName
             val creatorName = settings.resolvedCreatorName
 
-            // Fast-path: execute safe single-step local commands immediately (<100ms, saves battery & latency)
-            val fastLocal = runCatching {
-                deviceControlRepository.tryExecuteSafeLocalFastPath(commandText, callsign)
-            }.getOrNull()
+            // Fast-path: execute safe single-step local commands immediately off Main Thread (<100ms, saves battery & latency)
+            val fastLocal = withContext(Dispatchers.IO) {
+                runCatching {
+                    deviceControlRepository.tryExecuteSafeLocalFastPath(commandText, callsign)
+                }.getOrNull()
+            }
             if (fastLocal != null) {
                 val quickReply = when (fastLocal) {
                     is DeviceExecutionResult.Executed -> listOfNotNull(fastLocal.message, fastLocal.detail).joinToString(" ")
@@ -484,33 +513,37 @@ class VoiceAssistantForegroundService : Service() {
                 return@launch
             }
 
-            // Multi-step UI automation fast-path (Instagram, YouTube, Settings combos, follow-ups)
+            // Multi-step UI automation fast-path (Instagram, YouTube, Settings combos, follow-ups) off Main Thread
             val preferredLang = settings.resolvedPreferredLanguage
-            val plannedAutomation = runCatching {
-                val liveSnapshot = if (NovaAccessibilityService.isConnected()) {
-                    NovaAccessibilityService.captureUiTreeSummary(maxNodes = 120)
-                } else {
-                    null
-                }
-                NaturalLanguageAutomationPlanner.plan(
-                    rawCommand = commandText,
-                    callsign = callsign,
-                    contextTracker = ActionContextTracker.GLOBAL,
-                    liveSnapshot = liveSnapshot
-                )
-            }.getOrNull()
+            val plannedAutomation = withContext(Dispatchers.IO) {
+                runCatching {
+                    val liveSnapshot = if (NovaAccessibilityService.isConnected()) {
+                        NovaAccessibilityService.captureUiTreeSummary(maxNodes = 120)
+                    } else {
+                        null
+                    }
+                    NaturalLanguageAutomationPlanner.plan(
+                        rawCommand = commandText,
+                        callsign = callsign,
+                        contextTracker = ActionContextTracker.GLOBAL,
+                        liveSnapshot = liveSnapshot
+                    )
+                }.getOrNull()
+            }
             if (plannedAutomation != null) {
                 try {
-                    val autoResult = automationEngine.executePlan(
-                        plan = plannedAutomation,
-                        languageCode = preferredLang,
-                        onProgress = { progressHint ->
-                            if (progressHint.isNotBlank()) {
-                                _activeStatus.value = progressHint
-                                updateOngoingNotification(progressHint)
+                    val autoResult = withContext(Dispatchers.IO) {
+                        automationEngine.executePlan(
+                            plan = plannedAutomation,
+                            languageCode = preferredLang,
+                            onProgress = { progressHint ->
+                                if (progressHint.isNotBlank()) {
+                                    _activeStatus.value = progressHint
+                                    updateOngoingNotification(progressHint)
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                     speakAndResumeWakeLoop(
                         responseText = autoResult.message.ifBlank { "Done." },
                         offerFollowUp = true
@@ -675,9 +708,12 @@ class VoiceAssistantForegroundService : Service() {
     private fun stopServiceCleanly() {
         _isRunning.value = false
         _activeStatus.value = "Stopped"
+        phase = ListenPhase.IDLE
+        pendingFollowUpWindow = false
         cancelActiveRecognizer()
         activeCommandJob?.cancel()
         voiceEngine.stopSpeaking()
+        VoiceSessionCoordinator.releaseBackgroundService()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

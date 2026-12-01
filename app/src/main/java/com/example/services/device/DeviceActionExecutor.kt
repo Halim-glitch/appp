@@ -1,6 +1,7 @@
 package com.example.services.device
 
 import android.app.KeyguardManager
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -13,6 +14,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.AlarmClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
@@ -86,6 +88,12 @@ class DeviceActionExecutor(
                 DeviceActionType.GET_DATE_TIME -> readDateTime()
                 DeviceActionType.GET_DEVICE_INFO -> readDeviceInfo()
                 DeviceActionType.GET_STORAGE_INFO -> readStorageInfo()
+                DeviceActionType.SET_DO_NOT_DISTURB -> setDoNotDisturb(command.target)
+                DeviceActionType.SET_ALARM -> setAlarm(
+                    hour = command.value,
+                    minute = command.secondaryText?.toIntOrNull() ?: 0,
+                    label = command.target
+                )
                 DeviceActionType.UNSUPPORTED -> DeviceExecutionResult.Unsupported(
                     explanation = command.reason ?: "This action is not supported on Android.",
                     suggestedSettingsTarget = command.fallbackSettingsTarget
@@ -166,6 +174,8 @@ class DeviceActionExecutor(
                 Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                 pkgUri
             ) to "Battery Optimization Exemption"
+            "dnd_policy" -> Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS) to "Do Not Disturb Access Settings"
+            "notification_listener" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) to "Notification Listener Settings"
             "app_details" -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri) to "App Settings"
             else -> Intent(Settings.ACTION_SETTINGS) to "Android Settings"
         }
@@ -823,6 +833,81 @@ class DeviceActionExecutor(
         } else {
             DeviceExecutionResult.Failed("Unable to read internal storage or RAM metrics.")
         }
+    }
+
+    private fun setDoNotDisturb(desiredMode: String): DeviceExecutionResult {
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return DeviceExecutionResult.Failed("Notification service unavailable.", "dnd_policy")
+
+        if (!nm.isNotificationPolicyAccessGranted) {
+            return DeviceExecutionResult.PermissionRequired(
+                permissionId = PermissionManager.KEY_DND_POLICY,
+                title = "Do Not Disturb Access Required",
+                rationale = "Android requires Notification Policy Access before Nova can switch Do Not Disturb on or off.",
+                settingsTarget = "dnd_policy"
+            )
+        }
+
+        val currentlyEnabled = nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+        val enable = when (desiredMode.lowercase()) {
+            "on", "true", "enable", "1" -> true
+            "off", "false", "disable", "0" -> false
+            else -> !currentlyEnabled
+        }
+        return try {
+            val filter = if (enable) {
+                NotificationManager.INTERRUPTION_FILTER_PRIORITY
+            } else {
+                NotificationManager.INTERRUPTION_FILTER_ALL
+            }
+            nm.setInterruptionFilter(filter)
+            DeviceExecutionResult.Executed(
+                action = DeviceActionType.SET_DO_NOT_DISTURB,
+                message = if (enable) "Do Not Disturb turned on." else "Do Not Disturb turned off."
+            )
+        } catch (_: SecurityException) {
+            DeviceExecutionResult.PermissionRequired(
+                permissionId = PermissionManager.KEY_DND_POLICY,
+                title = "Do Not Disturb Access Required",
+                rationale = "Grant Do Not Disturb access in Android Settings to toggle Do Not Disturb.",
+                settingsTarget = "dnd_policy"
+            )
+        }
+    }
+
+    private fun setAlarm(hour: Int?, minute: Int, label: String): DeviceExecutionResult {
+        val alarmIntent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            if (hour != null && hour in 0..23) {
+                putExtra(AlarmClock.EXTRA_HOUR, hour)
+                putExtra(AlarmClock.EXTRA_MINUTES, minute.coerceIn(0, 59))
+            }
+            if (label.isNotBlank()) {
+                putExtra(AlarmClock.EXTRA_MESSAGE, label.take(60))
+            }
+            // Keep UI visible for transparency and Android 15 compatibility across OEM clock apps
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+        }
+        val formattedTime = if (hour != null) {
+            String.format(java.util.Locale.US, "%02d:%02d", hour, minute.coerceIn(0, 59))
+        } else {
+            "your requested time"
+        }
+        val result = launchActivitySafely(
+            intent = alarmIntent,
+            successMessage = "Opened your Clock app to set an alarm for $formattedTime.",
+            failureMessage = "No Clock/Alarm app responded to AlarmClock intent.",
+            action = DeviceActionType.SET_ALARM
+        )
+        if (result is DeviceExecutionResult.Failed) {
+            val showAlarms = Intent(AlarmClock.ACTION_SHOW_ALARMS)
+            return launchActivitySafely(
+                intent = showAlarms,
+                successMessage = "Opened Alarms so you can confirm the alarm for $formattedTime.",
+                failureMessage = "Could not open an Alarm or Clock app on this device.",
+                action = DeviceActionType.SET_ALARM
+            )
+        }
+        return result
     }
 
     private fun launchActivitySafely(

@@ -15,6 +15,7 @@ import com.example.services.device.ManagedPermissionInfo
 import com.example.services.device.StructuredDeviceCommand
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class SettingsActionPrompt(
     val target: String,
@@ -39,11 +41,36 @@ class DeviceControlViewModel(
     private val _orbState = MutableStateFlow(OrbState.IDLE)
     val orbState: StateFlow<OrbState> = _orbState.asStateFlow()
 
-    private val _statusSnapshot = MutableStateFlow(repository.captureStatusSnapshot())
+    private val _statusSnapshot = MutableStateFlow(
+        DeviceStatusSnapshot(
+            batteryPercent = null,
+            isCharging = false,
+            chargingSource = "Checking…",
+            mediaVolumePercent = 0,
+            mediaVolumeStep = 0,
+            mediaVolumeMax = 15,
+            brightnessPercent = null,
+            canWriteSystemSettings = false,
+            deviceModel = android.os.Build.MODEL ?: "Android",
+            androidVersion = "Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})",
+            availableStorageGb = null,
+            totalStorageGb = null,
+            formattedTime = "",
+            formattedDate = ""
+        )
+    )
     val statusSnapshot: StateFlow<DeviceStatusSnapshot> = _statusSnapshot.asStateFlow()
 
-    private val _permissions = MutableStateFlow(repository.auditPermissions())
+    private val _permissions = MutableStateFlow<List<ManagedPermissionInfo>>(emptyList())
     val permissions: StateFlow<List<ManagedPermissionInfo>> = _permissions.asStateFlow()
+
+    private val _isPermissionSetupCompleted = MutableStateFlow(
+        repository.permissionManager.isOnboardingSetupCompleted()
+    )
+    val isPermissionSetupCompleted: StateFlow<Boolean> = _isPermissionSetupCompleted.asStateFlow()
+
+    private val _skippedPermissionIds = MutableStateFlow<Set<String>>(emptySet())
+    val skippedPermissionIds: StateFlow<Set<String>> = _skippedPermissionIds.asStateFlow()
 
     val capabilities: List<DeviceCapabilityItem> = repository.capabilityMatrix()
 
@@ -82,20 +109,52 @@ class DeviceControlViewModel(
             initialValue = UiState.Loading
         )
 
+    init {
+        refreshDeviceState()
+    }
+
     fun updateCommandInput(value: String) {
         if (value.length <= 240) {
             _commandInput.value = value
         }
     }
 
+    /**
+     * Refreshes telemetry and Android OS permission state strictly off the Main Thread
+     * so switching tabs or returning from Settings never causes frame drops or UI freezing.
+     */
     fun refreshDeviceState() {
-        _statusSnapshot.value = repository.captureStatusSnapshot()
-        _permissions.value = repository.auditPermissions()
+        viewModelScope.launch {
+            val (snap, perms, skipped) = withContext(Dispatchers.IO) {
+                val s = repository.captureStatusSnapshot()
+                val p = repository.auditPermissions()
+                val sk = com.example.services.device.PermissionManager.CORE_SETUP_PERMISSION_IDS
+                    .filter { repository.permissionManager.isPermissionSkipped(it) }
+                    .toSet()
+                Triple(s, p, sk)
+            }
+            _statusSnapshot.value = snap
+            _permissions.value = perms
+            _skippedPermissionIds.value = skipped
+        }
     }
 
     fun recordPermissionGrantResult(permissionKey: String, granted: Boolean) {
         repository.permissionManager.recordPermissionResult(permissionKey, granted)
+        if (granted) {
+            repository.permissionManager.setPermissionSkipped(permissionKey, false)
+        }
         refreshDeviceState()
+    }
+
+    fun skipOptionalPermission(permissionKey: String) {
+        repository.permissionManager.setPermissionSkipped(permissionKey, true)
+        _skippedPermissionIds.value = _skippedPermissionIds.value + permissionKey
+    }
+
+    fun setPermissionSetupCompleted(completed: Boolean) {
+        repository.permissionManager.setOnboardingSetupCompleted(completed)
+        _isPermissionSetupCompleted.value = completed
     }
 
     fun submitCommand(overrideCommand: String? = null) {
@@ -111,7 +170,9 @@ class DeviceControlViewModel(
             _pendingConfirmation.value = null
             _orbState.value = OrbState.THINKING
 
-            val result = repository.processNaturalLanguageCommand(raw)
+            val result = withContext(Dispatchers.IO) {
+                repository.processNaturalLanguageCommand(raw)
+            }
             if (overrideCommand == null) {
                 _commandInput.value = ""
             }
@@ -133,7 +194,9 @@ class DeviceControlViewModel(
             _settingsPrompt.value = null
             _pendingConfirmation.value = null
             _orbState.value = OrbState.EXECUTING
-            val result = repository.processStructuredCommand(command, confirmed = false)
+            val result = withContext(Dispatchers.IO) {
+                repository.processStructuredCommand(command, confirmed = false)
+            }
             handleExecutionResult(result)
         }
     }
@@ -143,7 +206,9 @@ class DeviceControlViewModel(
         viewModelScope.launch {
             _pendingConfirmation.value = null
             _orbState.value = OrbState.EXECUTING
-            val result = repository.processStructuredCommand(pending.command, confirmed = true)
+            val result = withContext(Dispatchers.IO) {
+                repository.processStructuredCommand(pending.command, confirmed = true)
+            }
             handleExecutionResult(result)
         }
     }
@@ -152,7 +217,9 @@ class DeviceControlViewModel(
         val pending = _pendingConfirmation.value ?: return
         viewModelScope.launch {
             _pendingConfirmation.value = null
-            repository.cancelPendingCommand(pending.command)
+            withContext(Dispatchers.IO) {
+                repository.cancelPendingCommand(pending.command)
+            }
             _lastResultMessage.value = "Action cancelled before execution."
             _orbState.value = OrbState.IDLE
         }
@@ -163,7 +230,9 @@ class DeviceControlViewModel(
             _orbState.value = OrbState.EXECUTING
             _settingsPrompt.value = null
             _errorMessage.value = null
-            val result = repository.openSettingsFallback(target, label)
+            val result = withContext(Dispatchers.IO) {
+                repository.openSettingsFallback(target, label)
+            }
             handleExecutionResult(result)
         }
     }
@@ -265,6 +334,8 @@ class DeviceControlViewModel(
         "accessibility" -> "Accessibility Settings"
         "device_admin" -> "Device Admin Activation"
         "battery_optimization" -> "Battery Optimization Settings"
+        "dnd_policy" -> "Do Not Disturb Access"
+        "notification_listener" -> "Notification Listener Settings"
         "app_details" -> "App Settings"
         else -> "Android Settings"
     }

@@ -1,0 +1,109 @@
+{
+  "nova": {
+    "appConfig": {
+      "maintenanceMode": false,
+      "maintenanceMessage": "Nova AI is undergoing scheduled maintenance. Please check back shortly.",
+      "minSupportedVersionCode": 1,
+      "defaultPlan": "free",
+      "enforceBackendQuota": true,
+      "backendBaseUrl": "",
+      "updatedAt": 1735689600000
+    },
+    "plans": {
+      "free": {
+        "planId": "free",
+        "name": "Free",
+        "price": 0,
+        "currency": "USD",
+        "billingPeriod": "monthly",
+        "dailyRequestLimit": 100,
+        "monthlyRequestLimit": 2000,
+        "durationDays": 0,
+        "enabled": true,
+        "featurePermissions": {
+          "chat": true,
+          "voice": true,
+          "deviceControl": true,
+          "screenAutomation": false,
+          "priorityModels": false,
+          "customApiKeys": false
+        }
+      },
+      "basic": {
+        "planId": "basic",
+        "name": "Basic",
+        "price": 4.99,
+        "currency": "USD",
+        "billingPeriod": "monthly",
+        "dailyRequestLimit": 300,
+        "monthlyRequestLimit": 6000,
+        "durationDays": 30,
+        "enabled": true,
+        "featurePermissions": {
+          "chat": true,
+          "voice": true,
+          "deviceControl": true,
+          "screenAutomation": true,
+          "priorityModels": false,
+          "customApiKeys": true
+        }
+      },
+      "pro": {
+        "planId": "pro",
+        "name": "Pro",
+        "price": 14.99,
+        "currency": "USD",
+        "billingPeriod": "monthly",
+        "dailyRequestLimit": 1000,
+        "monthlyRequestLimit": 25000,
+        "durationDays": 30,
+        "enabled": true,
+        "featurePermissions": {
+          "chat": true,
+          "voice": true,
+          "deviceControl": true,
+          "screenAutomation": true,
+          "priorityModels": true,
+          "customApiKeys": true
+        }
+      },
+      "premium": {
+        "planId": "premium",
+        "name": "Premium",
+        "price": 29.99,
+        "currency": "USD",
+        "billingPeriod": "monthly",
+        "dailyRequestLimit": 5000,
+        "monthlyRequestLimit": 120000,
+        "durationDays": 30,
+        "enabled": true,
+        "featurePermissions": {
+          "chat": true,
+          "voice": true,
+          "deviceControl": true,
+          "screenAutomation": true,
+          "priorityModels": true,
+          "customApiKeys": true
+        }
+      }
+    },
+    "adminUids": {
+      "REPLACE_WITH_YOUR_FIREBASE_ADMIN_UID": true
+    },
+    "announcements": {
+      "welcome_v1": {
+        "id": "welcome_v1",
+        "title": "Nova AI Cloud Sync Active",
+        "message": "Real-time quotas, subscription management, and secure cloud governance are enabled.",
+        "severity": "info",
+        "active": true,
+        "createdAt": 1735689600000,
+        "expiresAt": 0
+      }
+    },
+    "users": {},
+    "usage": {},
+    "apiKeyHashes": {},
+    "requestLocks": {}
+  }
+}

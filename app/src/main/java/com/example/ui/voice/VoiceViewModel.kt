@@ -3,6 +3,8 @@ package com.example.ui.voice
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.errors.NovaErrorHandler
+import com.example.core.errors.NovaErrorType
 import com.example.core.preferences.LocalNovaPreferencesStore
 import com.example.core.preferences.LocalStudioSettings
 import com.example.core.state.OrbState
@@ -19,33 +21,45 @@ import com.example.services.ai.AiServiceException
 import com.example.services.ai.AiStreamEvent
 import com.example.services.ai.NovaAiOrchestrator
 import com.example.services.automation.ActionContextTracker
+import com.example.services.automation.CommandRouteOutcome
+import com.example.services.automation.CommandRouter
 import com.example.services.automation.GenericAppAutomationEngine
 import com.example.services.automation.NaturalLanguageAutomationPlanner
+import com.example.services.automation.NovaCommandCategory
+import com.example.services.device.DeviceActionType
 import com.example.services.device.DeviceControlRepository
 import com.example.services.device.DeviceExecutionResult
 import com.example.services.device.NovaAccessibilityService
 import com.example.services.device.PermissionManager
+import com.example.services.device.StructuredDeviceCommand
 import com.example.services.subscription.FeatureAccessDecision
 import com.example.services.subscription.PremiumFeature
 import com.example.services.subscription.SubscriptionManager
 import com.example.services.voice.AssistantReturnCoordinator
+import com.example.services.voice.AudioFocusEvent
 import com.example.services.voice.NovaVoiceEngine
 import com.example.services.voice.VoiceLoopBackoffPolicy
+import com.example.services.voice.VoiceLoopState
 import com.example.services.voice.VoiceSessionCoordinator
+import com.example.services.voice.VoiceSessionManager
 import com.example.ui.tools.SettingsActionPrompt
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import com.example.services.rtdb.NovaAccessGateResult
+import com.example.services.rtdb.NovaAccountSessionManager
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class VoiceViewModel(
     private val userRepository: UserRepository,
@@ -56,7 +70,8 @@ class VoiceViewModel(
     private val currentUserId: String,
     private val subscriptionManager: SubscriptionManager? = null,
     private val localStudioStore: LocalNovaPreferencesStore? = null,
-    private val automationEngine: GenericAppAutomationEngine? = null
+    private val automationEngine: GenericAppAutomationEngine? = null,
+    private val accountSessionManager: NovaAccountSessionManager? = null
 ) : ViewModel() {
 
     private var lastSyncedLocalLanguage: String? = null
@@ -104,6 +119,11 @@ class VoiceViewModel(
     val isRecognitionAvailable: StateFlow<Boolean> = voiceEngine.isRecognitionAvailable
     val rmsLevel: StateFlow<Float> = voiceEngine.rmsLevel
 
+    private val sessionManager = VoiceSessionManager(viewModelScope)
+
+    val voiceLoopState: StateFlow<VoiceLoopState> = sessionManager.loopState
+    val transientStatusNotice: StateFlow<String?> = sessionManager.transientStatusNotice
+
     private var voiceSessionId: String? = null
     private val recentVoiceTurns = mutableListOf<AiConversationTurn>()
     private var activeAiJob: Job? = null
@@ -118,26 +138,60 @@ class VoiceViewModel(
     private var consecutiveErrorCount: Int = 0
 
     init {
+        voiceEngine.setAudioFocusEventListener { event ->
+            handleAudioFocusEvent(event)
+        }
         voiceEngine.setAudioInterruptionListener(
-            onInterrupted = { reason ->
-                autoResumeJob?.cancel()
-                autoResumeJob = null
-                if (isLiveSessionActive || _orbState.value == OrbState.LISTENING || _orbState.value == OrbState.SPEAKING) {
-                    pausedByAudioInterruption = true
-                    if (_orbState.value == OrbState.LISTENING || _orbState.value == OrbState.SPEAKING) {
-                        _orbState.value = OrbState.IDLE
-                    }
-                    _actionError.value = reason
-                }
+            onInterrupted = { _ ->
+                handleAudioFocusEvent(AudioFocusEvent.LOSS_TRANSIENT)
             },
             onRestored = {
-                if (isScreenInForeground && pausedByAudioInterruption && isLiveSessionActive && _isLiveConversationMode.value) {
+                handleAudioFocusEvent(AudioFocusEvent.GAIN)
+            }
+        )
+    }
+
+    private fun handleAudioFocusEvent(event: AudioFocusEvent) {
+        val transition = sessionManager.handleAudioFocusEvent(
+            event = event,
+            onStopHardware = {
+                autoResumeJob?.cancel()
+                autoResumeJob = null
+                voiceEngine.cancelListening()
+                voiceEngine.stopSpeaking()
+            },
+            onStopSpeakingOnly = {
+                voiceEngine.stopSpeaking()
+            },
+            onResumeListening = {
+                if (isScreenInForeground && isLiveSessionActive && _isLiveConversationMode.value) {
                     pausedByAudioInterruption = false
-                    _actionError.value = null
-                    scheduleLiveResumeListening(delayMs = 500L)
+                    startListening(fromAutoResume = true)
                 }
             }
         )
+        when (transition.newState) {
+            VoiceLoopState.WAITING_FOR_AUDIO_FOCUS -> {
+                pausedByAudioInterruption = true
+                // Transient interruption: show subtle status notice, NEVER a permanent red error banner!
+                _actionError.value = null
+                _orbState.value = OrbState.IDLE
+            }
+            VoiceLoopState.RESUMING -> {
+                pausedByAudioInterruption = false
+                _actionError.value = null
+                _orbState.value = OrbState.IDLE
+            }
+            VoiceLoopState.IDLE -> {
+                if (event == AudioFocusEvent.LOSS || event == AudioFocusEvent.BECOMING_NOISY) {
+                    isLiveSessionActive = false
+                    pausedByAudioInterruption = false
+                    _actionError.value = null
+                    _orbState.value = OrbState.IDLE
+                }
+            }
+            else -> Unit
+        }
     }
 
     /**
@@ -147,8 +201,7 @@ class VoiceViewModel(
      */
     fun onVoiceScreenResumed() {
         isScreenInForeground = true
-        VoiceSessionCoordinator.claimForegroundVoice()
-        AssistantReturnCoordinator.clearAutoReturnToVoice()
+        sessionManager.onScreenResumed()
         consecutiveErrorCount = 0
         consecutiveSilenceCount = 0
 
@@ -157,6 +210,7 @@ class VoiceViewModel(
             !canListen -> false
             !_isLiveConversationMode.value -> false
             _pendingDeviceConfirmation.value != null -> false
+            voiceEngine.isPhoneCallActive() -> false
             _orbState.value == OrbState.LISTENING ||
                 _orbState.value == OrbState.THINKING ||
                 _orbState.value == OrbState.SPEAKING ||
@@ -195,19 +249,18 @@ class VoiceViewModel(
         if (wasActiveNow && _isLiveConversationMode.value) {
             wasLiveActiveBeforeBackground = true
         }
-        if (leavingApp && (wasActiveNow || recentVoiceTurns.isNotEmpty() || _transcript.value.isNotBlank())) {
-            AssistantReturnCoordinator.markVoiceSessionForAutoReturn()
-        }
 
-        // Safely release SpeechRecognizer in background to avoid ERROR_AUDIO/battery drain
+        sessionManager.onScreenBackgrounded(
+            leavingApp = leavingApp,
+            hasConversationContext = wasActiveNow || recentVoiceTurns.isNotEmpty() || _transcript.value.isNotBlank(),
+            onStopHardware = {
+                activeTurnToken++
+                voiceEngine.cancelListening()
+            }
+        )
         if (_orbState.value == OrbState.LISTENING) {
-            activeTurnToken++
-            voiceEngine.cancelListening()
             _orbState.value = OrbState.IDLE
-        } else {
-            voiceEngine.cancelListening()
         }
-        VoiceSessionCoordinator.releaseForegroundVoice()
     }
 
     val preferencesState: StateFlow<UiState<UserPreferences>> = userRepository
@@ -385,7 +438,7 @@ class VoiceViewModel(
             return
         }
 
-        VoiceSessionCoordinator.claimForegroundVoice()
+        sessionManager.beginListening(continuousMode = isLiveSessionActive)
 
         if (!fromAutoResume) {
             _transcript.value = ""
@@ -404,6 +457,7 @@ class VoiceViewModel(
                 if (turnToken != activeTurnToken) return@startListening
                 consecutiveSilenceCount = 0
                 consecutiveErrorCount = 0
+                sessionManager.onSpeechResultCaptured()
                 _transcript.value = finalText
                 submitVoicePrompt(finalText, preserveLiveSession = true)
             },
@@ -411,26 +465,27 @@ class VoiceViewModel(
                 if (turnToken != activeTurnToken) return@startListening
                 isLiveSessionActive = false
                 consecutiveErrorCount = 0
+                sessionManager.onFatalError()
+                val mapped = NovaErrorHandler.fromType(NovaErrorType.SPEECH_RECOGNITION_FAILURE, message)
                 _orbState.value = OrbState.ERROR
-                _actionError.value = message
+                _actionError.value = mapped.userMessage
             },
             onRecoverableError = { message ->
                 if (turnToken != activeTurnToken) return@startListening
-                if (isScreenInForeground &&
-                    isLiveSessionActive &&
-                    _isLiveConversationMode.value &&
-                    consecutiveErrorCount < VoiceLoopBackoffPolicy.MAX_FOREGROUND_ERROR_RETRIES
-                ) {
-                    val delayMs = VoiceLoopBackoffPolicy.foregroundRecoverableErrorDelayMs(consecutiveErrorCount)
+                val transition = sessionManager.onRecoverableError(
+                    canRetry = isScreenInForeground && isLiveSessionActive && _isLiveConversationMode.value,
+                    onResumeListening = { startListening(fromAutoResume = true) }
+                )
+                if (transition.newState == VoiceLoopState.RESUMING) {
                     consecutiveErrorCount++
                     _orbState.value = OrbState.IDLE
-                    _actionError.value = message
-                    scheduleLiveResumeListening(delayMs = delayMs)
+                    _actionError.value = null
                 } else {
                     isLiveSessionActive = false
                     consecutiveErrorCount = 0
+                    val mapped = NovaErrorHandler.fromType(NovaErrorType.SPEECH_RECOGNITION_FAILURE, message)
                     _orbState.value = OrbState.ERROR
-                    _actionError.value = message
+                    _actionError.value = mapped.userMessage
                 }
             },
             onNoSpeech = { _ ->
@@ -443,11 +498,13 @@ class VoiceViewModel(
                 ) {
                     val delayMs = VoiceLoopBackoffPolicy.foregroundSilenceRetryDelayMs(consecutiveSilenceCount)
                     consecutiveSilenceCount++
+                    sessionManager.stopAll(disableContinuous = false)
                     _orbState.value = OrbState.IDLE
                     scheduleLiveResumeListening(delayMs = delayMs)
                 } else {
                     isLiveSessionActive = false
                     consecutiveSilenceCount = 0
+                    sessionManager.stopAll(disableContinuous = true)
                     _orbState.value = OrbState.IDLE
                 }
             }
@@ -462,7 +519,9 @@ class VoiceViewModel(
         autoResumeJob?.cancel()
         autoResumeJob = null
         activeTurnToken++
-        voiceEngine.cancelListening()
+        sessionManager.stopAll(disableContinuous = true) {
+            voiceEngine.cancelListening()
+        }
         if (_orbState.value == OrbState.LISTENING) {
             _orbState.value = OrbState.IDLE
         }
@@ -478,7 +537,9 @@ class VoiceViewModel(
         activeTurnToken++
         activeAiJob?.cancel()
         activeAiJob = null
-        voiceEngine.stopSpeaking()
+        sessionManager.stopAll(disableContinuous = true) {
+            voiceEngine.stopSpeaking()
+        }
         _orbState.value = OrbState.IDLE
     }
 
@@ -601,13 +662,50 @@ class VoiceViewModel(
             }
 
             try {
-                // Fast-path: execute clear, safe, single-step local device actions immediately (<100ms)
-                val fastLocalResult = runCatching {
-                    deviceControlRepository.tryExecuteSafeLocalFastPath(
-                        input = clean,
-                        callsign = studio.resolvedCallsign
+                // Step 0: Structured 22-category CommandRouter fast-path for Android 15 controls & Accessibility-first screen ops (strictly off Main Thread)
+                val routedOutcome = withContext(Dispatchers.Default) {
+                    CommandRouter.route(clean, studio.resolvedCallsign)
+                }
+                if (routedOutcome is CommandRouteOutcome.Rejected) {
+                    if (turnToken != activeTurnToken) return@launch
+                    val err = NovaErrorHandler.fromType(NovaErrorType.UNSUPPORTED_COMMAND, routedOutcome.reason)
+                    _actionError.value = err.userMessage
+                    _assistantReply.value = err.userMessage
+                    speakIfEnabled(
+                        text = err.userMessage,
+                        prefs = prefs,
+                        idleStateAfter = OrbState.IDLE,
+                        turnToken = turnToken,
+                        resumeLiveAfter = isLiveSessionActive && _isLiveConversationMode.value
                     )
-                }.getOrNull()
+                    return@launch
+                }
+                if (routedOutcome is CommandRouteOutcome.Routed) {
+                    val directRouterResult = withContext(Dispatchers.IO) {
+                        executeDirectRoutedCommandIfHandled(routedOutcome.command)
+                    }
+                    if (directRouterResult != null) {
+                        if (turnToken != activeTurnToken) return@launch
+                        presentDeviceControlResult(
+                            prompt = clean,
+                            result = directRouterResult,
+                            prefs = prefs,
+                            existingSessionId = voiceSessionId,
+                            turnToken = turnToken
+                        )
+                        return@launch
+                    }
+                }
+
+                // Fast-path: execute clear, safe, single-step local device actions immediately (<100ms, off Main Thread)
+                val fastLocalResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        deviceControlRepository.tryExecuteSafeLocalFastPath(
+                            input = clean,
+                            callsign = studio.resolvedCallsign
+                        )
+                    }.getOrNull()
+                }
                 if (fastLocalResult != null) {
                     if (turnToken != activeTurnToken) return@launch
                     presentDeviceControlResult(
@@ -623,32 +721,36 @@ class VoiceViewModel(
                 // Multi-step UI automation fast-path (Instagram, YouTube, Settings combos, context follow-ups, safe delete/uninstall)
                 val engine = automationEngine
                 if (engine != null) {
-                    val liveSnapshot = runCatching {
-                        if (NovaAccessibilityService.isConnected()) {
-                            NovaAccessibilityService.captureUiTreeSummary(maxNodes = 120)
-                        } else {
-                            null
-                        }
-                    }.getOrNull()
-                    val plannedAutomation = runCatching {
-                        NaturalLanguageAutomationPlanner.plan(
-                            rawCommand = clean,
-                            callsign = studio.resolvedCallsign,
-                            contextTracker = ActionContextTracker.GLOBAL,
-                            liveSnapshot = liveSnapshot
-                        )
-                    }.getOrNull()
+                    val plannedAutomation = withContext(Dispatchers.IO) {
+                        val liveSnapshot = runCatching {
+                            if (NovaAccessibilityService.isConnected()) {
+                                NovaAccessibilityService.captureUiTreeSummary(maxNodes = 120)
+                            } else {
+                                null
+                            }
+                        }.getOrNull()
+                        runCatching {
+                            NaturalLanguageAutomationPlanner.plan(
+                                rawCommand = clean,
+                                callsign = studio.resolvedCallsign,
+                                contextTracker = ActionContextTracker.GLOBAL,
+                                liveSnapshot = liveSnapshot
+                            )
+                        }.getOrNull()
+                    }
                     if (plannedAutomation != null) {
                         _orbState.value = OrbState.EXECUTING
-                        val automationResult = engine.executePlan(
-                            plan = plannedAutomation,
-                            languageCode = prefs.preferredLanguage,
-                            onProgress = { progressHint ->
-                                if (turnToken == activeTurnToken && progressHint.isNotBlank()) {
-                                    _assistantReply.value = progressHint
+                        val automationResult = withContext(Dispatchers.IO) {
+                            engine.executePlan(
+                                plan = plannedAutomation,
+                                languageCode = prefs.preferredLanguage,
+                                onProgress = { progressHint ->
+                                    if (turnToken == activeTurnToken && progressHint.isNotBlank()) {
+                                        _assistantReply.value = progressHint
+                                    }
                                 }
-                            }
-                        )
+                            )
+                        }
                         if (turnToken != activeTurnToken) return@launch
                         val spokenReply = automationResult.message.ifBlank { "Done." }
                         if (automationResult.isPermissionBlocked) {
@@ -676,6 +778,19 @@ class VoiceViewModel(
                         )
                         return@launch
                     }
+                }
+
+                // Check real-time Firebase RTDB account status, expiry, maintenance mode, and quota
+                val rtdbGate = accountSessionManager?.checkAccessBeforeAiRequest(currentUserId)
+                if (rtdbGate is NovaAccessGateResult.Blocked) {
+                    if (rtdbGate.isQuotaExceeded || rtdbGate.isExpired) {
+                        _upgradePromptReason.value = rtdbGate.message
+                    }
+                    isLiveSessionActive = false
+                    _orbState.value = OrbState.ERROR
+                    _actionError.value = rtdbGate.message
+                    _assistantReply.value = rtdbGate.message
+                    return@launch
                 }
 
                 // Check subscription access
@@ -950,6 +1065,7 @@ class VoiceViewModel(
     ) {
         if (turnToken != activeTurnToken) return
         if (isAudioOutputAllowed(prefs) && text.isNotBlank()) {
+            sessionManager.onTtsStarted()
             _orbState.value = OrbState.SPEAKING
             val speechProfile = studioSettingsState.value.toSpeechProfile(prefs.preferredLanguage)
             voiceEngine.speak(
@@ -960,34 +1076,131 @@ class VoiceViewModel(
                 speechPitch = speechProfile.effectivePitch,
                 onStart = {
                     if (turnToken == activeTurnToken) {
+                        sessionManager.onTtsStarted()
                         _orbState.value = OrbState.SPEAKING
                     }
                 },
                 onComplete = {
                     if (turnToken != activeTurnToken) return@speak
                     _orbState.value = idleStateAfter
-                    if (resumeLiveAfter && idleStateAfter == OrbState.IDLE) {
-                        scheduleLiveResumeListening(
-                            delayMs = VoiceLoopBackoffPolicy.foregroundPostSpeakDelayMs(audioPlayed = true)
-                        )
-                    }
+                    sessionManager.onTtsCompleted(
+                        shouldAutoResume = resumeLiveAfter && idleStateAfter == OrbState.IDLE,
+                        audioPlayed = true,
+                        onResumeListening = {
+                            if (isScreenInForeground &&
+                                isLiveSessionActive &&
+                                _isLiveConversationMode.value &&
+                                _pendingDeviceConfirmation.value == null
+                            ) {
+                                startListening(fromAutoResume = true)
+                            }
+                        }
+                    )
                 },
                 onError = { err ->
                     if (turnToken != activeTurnToken) return@speak
                     _orbState.value = idleStateAfter
-                    _actionError.value = err
-                    if (resumeLiveAfter && idleStateAfter == OrbState.IDLE) {
-                        scheduleLiveResumeListening(delayMs = 550L)
+                    val mapped = NovaErrorHandler.fromType(NovaErrorType.TTS_FAILURE, err)
+                    if (!mapped.isTransientStatusOnly) {
+                        _actionError.value = mapped.userMessage
                     }
+                    sessionManager.onTtsCompleted(
+                        shouldAutoResume = resumeLiveAfter && idleStateAfter == OrbState.IDLE,
+                        audioPlayed = false,
+                        onResumeListening = { startListening(fromAutoResume = true) }
+                    )
                 }
             )
         } else {
             _orbState.value = idleStateAfter
-            if (resumeLiveAfter && idleStateAfter == OrbState.IDLE) {
-                scheduleLiveResumeListening(
-                    delayMs = VoiceLoopBackoffPolicy.foregroundPostSpeakDelayMs(audioPlayed = false)
+            sessionManager.onTtsCompleted(
+                shouldAutoResume = resumeLiveAfter && idleStateAfter == OrbState.IDLE,
+                audioPlayed = false,
+                onResumeListening = { startListening(fromAutoResume = true) }
+            )
+        }
+    }
+
+    private suspend fun executeDirectRoutedCommandIfHandled(
+        routed: com.example.services.automation.RoutedCommand
+    ): DeviceExecutionResult? {
+        return when (routed.category) {
+            NovaCommandCategory.DO_NOT_DISTURB -> {
+                deviceControlRepository.processStructuredCommand(
+                    StructuredDeviceCommand(
+                        rawCommand = routed.rawUtterance,
+                        action = DeviceActionType.SET_DO_NOT_DISTURB,
+                        target = routed.target
+                    ),
+                    confirmed = true
                 )
             }
+            NovaCommandCategory.SET_ALARM -> {
+                deviceControlRepository.processStructuredCommand(
+                    StructuredDeviceCommand(
+                        rawCommand = routed.rawUtterance,
+                        action = DeviceActionType.SET_ALARM,
+                        target = routed.target,
+                        value = routed.intValue,
+                        secondaryText = routed.secondIntValue?.toString()
+                    ),
+                    confirmed = true
+                )
+            }
+            NovaCommandCategory.OPEN_RECENTS -> {
+                if (!NovaAccessibilityService.isConnected()) {
+                    DeviceExecutionResult.PermissionRequired(
+                        permissionId = PermissionManager.KEY_ACCESSIBILITY,
+                        title = "Accessibility Service Required",
+                        rationale = "Enable Nova Accessibility Service in Tools → Permissions to open Recent Apps.",
+                        settingsTarget = "accessibility"
+                    )
+                } else if (NovaAccessibilityService.openRecents()) {
+                    DeviceExecutionResult.Executed(DeviceActionType.OPEN_APP, "Opened Recent Apps.")
+                } else {
+                    DeviceExecutionResult.Failed("Could not open Recent Apps on this screen.")
+                }
+            }
+            NovaCommandCategory.CLICK_RESOURCE_ID -> {
+                val res = NovaAccessibilityService.clickByResourceId(routed.target)
+                if (res.success) {
+                    DeviceExecutionResult.Executed(DeviceActionType.OPEN_APP, res.message)
+                } else if (res.status == com.example.services.device.ToolExecutionStatus.PERMISSION_REQUIRED) {
+                    DeviceExecutionResult.PermissionRequired(
+                        permissionId = PermissionManager.KEY_ACCESSIBILITY,
+                        title = "Accessibility Service Required",
+                        rationale = res.message,
+                        settingsTarget = "accessibility"
+                    )
+                } else {
+                    DeviceExecutionResult.Failed(res.message)
+                }
+            }
+            NovaCommandCategory.READ_SCREEN -> {
+                // Accessibility-first screen reading (fast, zero screenshot upload for plain text reading)
+                val snap = NovaAccessibilityService.captureUiTreeSummary(maxNodes = 160)
+                if (snap == null) {
+                    DeviceExecutionResult.PermissionRequired(
+                        permissionId = PermissionManager.KEY_ACCESSIBILITY,
+                        title = "Accessibility Service Required",
+                        rationale = "Enable Nova Accessibility Service in Tools → Permissions so I can read what is on your screen.",
+                        settingsTarget = "accessibility"
+                    )
+                } else if (snap.isSensitiveScreen) {
+                    DeviceExecutionResult.Unsupported(
+                        explanation = "This looks like a protected or sensitive screen, so I will not read private details aloud."
+                    )
+                } else {
+                    val summary = snap.visibleTexts.take(8).joinToString(". ").trim()
+                    val msg = if (summary.isNotBlank()) {
+                        "On your screen right now: $summary"
+                    } else {
+                        "Your screen is currently open on ${snap.foregroundPackage.ifBlank { "an app" }}, with no readable text blocks."
+                    }
+                    DeviceExecutionResult.Executed(DeviceActionType.GET_DEVICE_INFO, msg)
+                }
+            }
+            else -> null
         }
     }
 
@@ -1034,10 +1247,12 @@ class VoiceViewModel(
         wasLiveActiveBeforeBackground = false
         autoResumeJob?.cancel()
         activeAiJob?.cancel()
+        voiceEngine.setAudioFocusEventListener(null)
         voiceEngine.setAudioInterruptionListener(null, null)
-        voiceEngine.cancelListening()
-        voiceEngine.stopSpeaking()
-        VoiceSessionCoordinator.releaseForegroundVoice()
+        sessionManager.release {
+            voiceEngine.cancelListening()
+            voiceEngine.stopSpeaking()
+        }
     }
 
     private companion object {

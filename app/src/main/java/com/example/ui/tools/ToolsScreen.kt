@@ -171,6 +171,8 @@ fun ToolsScreen(
     val orbState by deviceControlViewModel.orbState.collectAsStateWithLifecycle()
     val statusSnapshot by deviceControlViewModel.statusSnapshot.collectAsStateWithLifecycle()
     val permissions by deviceControlViewModel.permissions.collectAsStateWithLifecycle()
+    val isPermissionSetupCompleted by deviceControlViewModel.isPermissionSetupCompleted.collectAsStateWithLifecycle()
+    val skippedPermissionIds by deviceControlViewModel.skippedPermissionIds.collectAsStateWithLifecycle()
     val commandInput by deviceControlViewModel.commandInput.collectAsStateWithLifecycle()
     val lastResultMessage by deviceControlViewModel.lastResultMessage.collectAsStateWithLifecycle()
     val errorMessage by deviceControlViewModel.errorMessage.collectAsStateWithLifecycle()
@@ -481,6 +483,8 @@ fun ToolsScreen(
                     permissionDashboardItems(
                         permissions = permissions,
                         capabilities = deviceControlViewModel.capabilities,
+                        isSetupCompleted = isPermissionSetupCompleted,
+                        skippedPermissionIds = skippedPermissionIds,
                         onRequestRuntimePermission = { permId ->
                             when (permId) {
                                 PermissionManager.KEY_MICROPHONE -> {
@@ -520,7 +524,9 @@ fun ToolsScreen(
                                 }
                             }
                         },
-                        onOpenSettingsTarget = deviceControlViewModel::openSettingsTarget
+                        onOpenSettingsTarget = deviceControlViewModel::openSettingsTarget,
+                        onSkipOptionalPermission = deviceControlViewModel::skipOptionalPermission,
+                        onToggleSetupCompleted = deviceControlViewModel::setPermissionSetupCompleted
                     )
                 }
 

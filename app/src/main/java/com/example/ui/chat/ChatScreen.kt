@@ -9,20 +9,29 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -57,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,10 +76,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
@@ -97,6 +109,8 @@ fun ChatScreen(
     initialSessionId: String? = null,
     onInitialSessionConsumed: () -> Unit = {},
     onOpenSubscriptions: () -> Unit = {},
+    bottomBarHeight: Dp = 0.dp,
+    hasBottomBar: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val sessionsState by viewModel.sessionsState.collectAsStateWithLifecycle()
@@ -157,6 +171,20 @@ fun ChatScreen(
         }
     }
 
+    val density = LocalDensity.current
+    val imeInsets = WindowInsets.ime
+    val isImeVisible by remember(imeInsets, density) {
+        derivedStateOf { imeInsets.getBottom(density) > 0 }
+    }
+    LaunchedEffect(isImeVisible) {
+        if (isImeVisible) {
+            val totalItems = messages.size + if (isGenerating) 1 else 0
+            if (totalItems > 0) {
+                listState.animateScrollToItem(totalItems - 1)
+            }
+        }
+    }
+
     if (showRenameDialog && activeSession != null) {
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
@@ -200,18 +228,26 @@ fun ChatScreen(
         )
     }
 
+    val reservedBottomInsets = when {
+        bottomBarHeight > 0.dp -> WindowInsets(bottom = bottomBarHeight)
+        hasBottomBar -> WindowInsets.navigationBars.add(WindowInsets(bottom = 86.dp))
+        else -> WindowInsets.navigationBars
+    }
+    val bottomClearanceInsets = imeInsets
+        .union(reservedBottomInsets)
+        .only(WindowInsetsSides.Bottom)
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .imePadding(),
+            .statusBarsPadding(),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp)
-                .padding(bottom = 96.dp)
+                .windowInsetsPadding(bottomClearanceInsets)
         ) {
             // Top Header
             Row(
@@ -530,8 +566,13 @@ fun ChatScreen(
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                contentPadding = PaddingValues(
+                                    start = 20.dp,
+                                    end = 20.dp,
+                                    top = 10.dp,
+                                    bottom = 6.dp
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)
                             ) {
                                 itemsIndexed(messages, key = { _, msg -> msg.id }) { index, message ->
                                     ChatMessageBubble(
@@ -570,7 +611,7 @@ fun ChatScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -667,7 +708,8 @@ private fun ChatEmptyState(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Surface(

@@ -21,15 +21,23 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,12 +54,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.core.firebase.attemptAutoSignIn
 import com.example.core.firebase.onGoogleSignInClicked
+import com.example.core.firebase.registerWithEmailFlow
+import com.example.core.firebase.sendPasswordResetFlow
+import com.example.core.firebase.signInWithEmailFlow
 import com.example.core.state.OrbState
 import com.example.ui.components.AmbientAuroraBackground
 import com.example.ui.components.GlassCard
@@ -77,8 +91,12 @@ fun AuthScreen(
 
     var selectedTab by remember { mutableStateOf(AuthTab.SIGN_IN) }
     var preferredCallsign by remember { mutableStateOf("") }
+    var emailInput by remember { mutableStateOf("") }
+    var passwordInput by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var infoMessage by remember { mutableStateOf<String?>(null) }
 
     // Silent auto sign-in check on startup for returning authorized users
     LaunchedEffect(Unit) {
@@ -225,14 +243,202 @@ fun AuthScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(14.dp))
+
+                OutlinedTextField(
+                    value = emailInput,
+                    onValueChange = { if (it.length <= 160) emailInput = it },
+                    label = { Text(stringResource(R.string.auth_email_label)) },
+                    placeholder = { Text(stringResource(R.string.auth_email_placeholder)) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Email,
+                            contentDescription = null,
+                            tint = novaColors.neonCyan
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = novaColors.neonCyan,
+                        unfocusedBorderColor = novaColors.glassBorderSubtle,
+                        focusedLabelColor = novaColors.neonCyan,
+                        cursorColor = novaColors.neonCyan
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auth_email_input")
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = passwordInput,
+                    onValueChange = { if (it.length <= 128) passwordInput = it },
+                    label = { Text(stringResource(R.string.auth_password_label)) },
+                    placeholder = { Text(stringResource(R.string.auth_password_placeholder)) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Key,
+                            contentDescription = null,
+                            tint = novaColors.electricLavender
+                        )
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showPassword) "Hide password" else "Show password",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = novaColors.neonCyan,
+                        unfocusedBorderColor = novaColors.glassBorderSubtle,
+                        focusedLabelColor = novaColors.neonCyan,
+                        cursorColor = novaColors.neonCyan
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auth_password_input")
+                )
+
+                if (selectedTab == AuthTab.SIGN_IN) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = {
+                                errorMessage = null
+                                infoMessage = null
+                                isLoading = true
+                                sendPasswordResetFlow(
+                                    email = emailInput,
+                                    scope = scope,
+                                    onSent = {
+                                        isLoading = false
+                                        infoMessage = context.getString(R.string.auth_reset_sent)
+                                    },
+                                    onError = { msg ->
+                                        isLoading = false
+                                        errorMessage = msg
+                                    }
+                                )
+                            },
+                            enabled = !isLoading,
+                            modifier = Modifier.testTag("auth_forgot_password_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.auth_forgot_password),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = novaColors.neonCyan
+                            )
+                        }
+                    }
+                } else {
+                    Spacer(modifier = Modifier.height(14.dp))
+                }
+
+                if (infoMessage != null) {
+                    Text(
+                        text = infoMessage!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = novaColors.statusOnline,
+                        modifier = Modifier.padding(bottom = 12.dp)
+                    )
+                }
 
                 if (errorMessage != null) {
                     NovaErrorBanner(
                         message = errorMessage!!,
-                        modifier = Modifier.padding(bottom = 16.dp)
+                        modifier = Modifier.padding(bottom = 14.dp)
                     )
                 }
+
+                NeonActionButton(
+                    text = when {
+                        isLoading -> stringResource(R.string.auth_signing_in)
+                        selectedTab == AuthTab.SIGN_IN -> stringResource(R.string.auth_continue_email)
+                        else -> stringResource(R.string.auth_register_email)
+                    },
+                    icon = Icons.Rounded.Email,
+                    loading = isLoading,
+                    enabled = !isLoading,
+                    onClick = {
+                        errorMessage = null
+                        infoMessage = null
+                        isLoading = true
+                        val customName = if (selectedTab == AuthTab.REGISTER) {
+                            preferredCallsign.trim().takeIf { it.isNotEmpty() }
+                        } else {
+                            null
+                        }
+                        if (selectedTab == AuthTab.SIGN_IN) {
+                            signInWithEmailFlow(
+                                email = emailInput,
+                                password = passwordInput,
+                                scope = scope,
+                                onAuthSuccess = {
+                                    isLoading = false
+                                    onAuthSuccess(null)
+                                },
+                                onAuthError = { msg ->
+                                    isLoading = false
+                                    errorMessage = msg
+                                }
+                            )
+                        } else {
+                            registerWithEmailFlow(
+                                email = emailInput,
+                                password = passwordInput,
+                                displayName = customName,
+                                scope = scope,
+                                onAuthSuccess = {
+                                    isLoading = false
+                                    onAuthSuccess(customName)
+                                },
+                                onAuthError = { msg ->
+                                    isLoading = false
+                                    errorMessage = msg
+                                }
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("email_auth_submit_button")
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    HorizontalDivider(
+                        modifier = Modifier.weight(1f),
+                        color = novaColors.glassBorderSubtle
+                    )
+                    Text(
+                        text = stringResource(R.string.auth_or_divider),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.weight(1f),
+                        color = novaColors.glassBorderSubtle
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
 
                 NeonActionButton(
                     text = when {
@@ -245,6 +451,7 @@ fun AuthScreen(
                     enabled = !isLoading,
                     onClick = {
                         errorMessage = null
+                        infoMessage = null
                         isLoading = true
                         val customName = if (selectedTab == AuthTab.REGISTER) {
                             preferredCallsign.trim().takeIf { it.isNotEmpty() }

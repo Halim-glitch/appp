@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "841881951533",
+    "project_id": "novaai-7c27d",
+    "storage_bucket": "novaai-7c27d.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:841881951533:android:4491b68bbe0092d1dbc7a4",
+        "android_client_info": {
+          "package_name": "com.example.ui.chat"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAMApGxwOOOC3RQrzh7R99uD7gNCR6v_xU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -68,6 +68,7 @@ import com.example.ui.theme.NovaThemeDefaults
 import java.util.Locale
 
 private enum class AdminTab(val label: String) {
+    USERS("Users"),
     ANALYTICS("Analytics & Revenue"),
     HEALTH("API & Health"),
     CONFIG("Plans & Flags")
@@ -83,9 +84,14 @@ fun AdminDashboardScreen(
     val analyticsState by viewModel.analyticsState.collectAsStateWithLifecycle()
     val actionMessage by viewModel.actionMessage.collectAsStateWithLifecycle()
     val isMutating by viewModel.isMutating.collectAsStateWithLifecycle()
+    val allUsers by viewModel.allUsers.collectAsStateWithLifecycle()
+    val filteredUsers by viewModel.filteredUsers.collectAsStateWithLifecycle()
+    val userSearchQuery by viewModel.userSearchQuery.collectAsStateWithLifecycle()
+    val rtdbPlans by viewModel.rtdbPlans.collectAsStateWithLifecycle()
+    val rtdbAppConfig by viewModel.rtdbAppConfig.collectAsStateWithLifecycle()
 
     val novaColors = NovaThemeDefaults.colors
-    var activeTab by remember { mutableStateOf(AdminTab.ANALYTICS) }
+    var activeTab by remember { mutableStateOf(AdminTab.USERS) }
 
     Box(
         modifier = modifier
@@ -278,47 +284,76 @@ fun AdminDashboardScreen(
                         }
                     }
 
-                    when (val state = analyticsState) {
-                        is UiState.Loading -> {
-                            item(key = "admin_loading") {
-                                NovaLoadingState(message = "Aggregating verified Firestore analytics…")
-                            }
+                    if (activeTab == AdminTab.USERS) {
+                        item(key = "admin_rtdb_users_section") {
+                            AdminUsersManagementSection(
+                                users = filteredUsers,
+                                totalUserCount = allUsers.size,
+                                searchQuery = userSearchQuery,
+                                plans = rtdbPlans,
+                                isMutating = isMutating,
+                                onSearchQueryChange = viewModel::updateUserSearchQuery,
+                                onSetStatus = viewModel::setUserStatus,
+                                onChangePlan = viewModel::changeUserPlan,
+                                onUpdateLimits = viewModel::updateUserLimits,
+                                onExtendExpiry = viewModel::extendUserExpiry,
+                                onResetUsage = viewModel::resetUserUsage
+                            )
                         }
-
-                        is UiState.Error -> {
-                            item(key = "admin_error") {
-                                NovaErrorBanner(
-                                    message = state.message,
-                                    onRetry = { viewModel.refreshAdminDashboard(forceTokenRefresh = false) }
-                                )
+                    } else {
+                        when (val state = analyticsState) {
+                            is UiState.Loading -> {
+                                item(key = "admin_loading") {
+                                    NovaLoadingState(message = "Aggregating verified analytics…")
+                                }
                             }
-                        }
 
-                        is UiState.Success -> {
-                            val snap = state.data
-                            when (activeTab) {
-                                AdminTab.ANALYTICS -> {
-                                    item(key = "admin_kpi_grid") {
-                                        AdminAnalyticsSection(snap = snap)
-                                    }
+                            is UiState.Error -> {
+                                item(key = "admin_error") {
+                                    NovaErrorBanner(
+                                        message = state.message,
+                                        onRetry = { viewModel.refreshAdminDashboard(forceTokenRefresh = false) }
+                                    )
                                 }
+                            }
 
-                                AdminTab.HEALTH -> {
-                                    item(key = "admin_health_section") {
-                                        AdminSystemHealthSection(snap = snap)
+                            is UiState.Success -> {
+                                val snap = state.data
+                                when (activeTab) {
+                                    AdminTab.USERS -> Unit
+
+                                    AdminTab.ANALYTICS -> {
+                                        item(key = "admin_kpi_grid") {
+                                            AdminAnalyticsSection(snap = snap)
+                                        }
                                     }
-                                }
 
-                                AdminTab.CONFIG -> {
-                                    item(key = "admin_config_section") {
-                                        AdminConfigSection(
-                                            snap = snap,
-                                            isMutating = isMutating,
-                                            onSeedDefaults = viewModel::seedDefaultCatalog,
-                                            onToggleFlag = viewModel::toggleFeatureFlag,
-                                            onSaveLimit = viewModel::updatePlanDailyLimit,
-                                            onSavePrice = viewModel::updateProductDisplayPrice
-                                        )
+                                    AdminTab.HEALTH -> {
+                                        item(key = "admin_health_section") {
+                                            AdminSystemHealthSection(snap = snap)
+                                        }
+                                    }
+
+                                    AdminTab.CONFIG -> {
+                                        item(key = "admin_rtdb_governance_section") {
+                                            AdminRtdbGovernanceSection(
+                                                appConfig = rtdbAppConfig,
+                                                plans = rtdbPlans,
+                                                isMutating = isMutating,
+                                                onSetMaintenanceMode = viewModel::setMaintenanceMode,
+                                                onSavePlan = viewModel::saveRtdbPlan
+                                            )
+                                        }
+                                        item(key = "admin_config_section") {
+                                            AdminConfigSection(
+                                                snap = snap,
+                                                isMutating = isMutating,
+                                                onSeedDefaults = viewModel::seedDefaultCatalog,
+                                                onToggleFlag = viewModel::toggleFeatureFlag,
+                                                onSaveLimit = viewModel::updatePlanDailyLimit,
+                                                onSavePrice = viewModel::updateProductDisplayPrice
+                                            )
+                                        }
                                     }
                                 }
                             }

@@ -998,5 +998,180 @@ class NovaAccessibilityService : AccessibilityService() {
                 status = if (ok) ToolExecutionStatus.EXECUTED else ToolExecutionStatus.FAILED
             )
         }
+
+        /**
+         * Finds and clicks a visible UI element by Android view resource ID (exact full ID or short suffix
+         * after `/`), scoped strictly to the foreground non-sensitive app.
+         */
+        fun clickByResourceId(
+            resourceId: String,
+            allowSensitiveConfirmed: Boolean = false
+        ): AccessibilityActionResult {
+            val service = instanceRef.get()
+                ?: return AccessibilityActionResult(
+                    success = false,
+                    message = "Accessibility Service is not enabled. Enable it in Tools → Permissions.",
+                    status = ToolExecutionStatus.PERMISSION_REQUIRED
+                )
+            val cleaned = resourceId.trim()
+            if (cleaned.isBlank()) {
+                return AccessibilityActionResult(
+                    success = false,
+                    message = "Resource ID cannot be blank.",
+                    status = ToolExecutionStatus.INVALID_ARGUMENT
+                )
+            }
+            val fgPackage = currentForegroundPackage()
+            if (ScreenPrivacyGuard.isSensitivePackage(fgPackage)) {
+                return AccessibilityActionResult(
+                    success = false,
+                    message = "Automated interaction is blocked inside sensitive app '$fgPackage'.",
+                    status = ToolExecutionStatus.UNSUPPORTED
+                )
+            }
+            val roots = service.getForegroundRootNodes()
+            if (roots.isEmpty()) {
+                return AccessibilityActionResult(
+                    success = false,
+                    message = "No active window is currently accessible on screen.",
+                    status = ToolExecutionStatus.UNAVAILABLE
+                )
+            }
+
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            roots.forEach { queue.add(it) }
+            var visited = 0
+            var matchedNode: AccessibilityNodeInfo? = null
+            val targetLower = cleaned.lowercase()
+
+            while (queue.isNotEmpty() && visited < 450) {
+                val node = queue.removeFirst()
+                visited++
+                if (!node.isVisibleToUser || node.isPassword) continue
+                val fullId = node.viewIdResourceName?.trim().orEmpty()
+                val shortId = fullId.substringAfterLast('/')
+                if (fullId.isNotBlank() &&
+                    (fullId.equals(targetLower, ignoreCase = true) || shortId.equals(targetLower, ignoreCase = true))
+                ) {
+                    matchedNode = node
+                    break
+                }
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { queue.add(it) }
+                }
+            }
+
+            val targetNode = matchedNode ?: return AccessibilityActionResult(
+                success = false,
+                message = "No visible UI element matched resource ID '$cleaned'.",
+                status = ToolExecutionStatus.NOT_FOUND
+            )
+
+            val label = targetNode.text?.toString()?.trim().takeUnless { it.isNullOrBlank() }
+                ?: targetNode.contentDescription?.toString()?.trim().takeUnless { it.isNullOrBlank() }
+                ?: cleaned
+
+            if (SensitiveActionClassifier.isHardBlockedSystemPermissionButton(label)) {
+                return AccessibilityActionResult(
+                    success = false,
+                    message = "System permission dialog button '$label' cannot be auto-clicked. Please tap it manually.",
+                    matchedLabel = label,
+                    status = ToolExecutionStatus.UNSUPPORTED
+                )
+            }
+            val sensitiveCheck = SensitiveActionClassifier.inspectClickTarget(label)
+            if (sensitiveCheck.isSensitive && !allowSensitiveConfirmed) {
+                return AccessibilityActionResult(
+                    success = false,
+                    message = sensitiveCheck.reason.ifBlank {
+                        "Explicit confirmation is required before tapping sensitive control '$label'."
+                    },
+                    matchedLabel = label,
+                    status = ToolExecutionStatus.CONFIRMATION_REQUIRED,
+                    sensitiveCategory = sensitiveCheck.category
+                )
+            }
+
+            var clickable: AccessibilityNodeInfo? = targetNode
+            var depth = 0
+            while (clickable != null && !clickable.isClickable && depth < 6) {
+                clickable = clickable.parent
+                depth++
+            }
+            if (clickable != null && clickable.isClickable && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return AccessibilityActionResult(
+                    success = true,
+                    message = "Tapped '$label' ($cleaned).",
+                    matchedLabel = label,
+                    status = ToolExecutionStatus.EXECUTED
+                )
+            }
+            val rect = Rect()
+            targetNode.getBoundsInScreen(rect)
+            if (!rect.isEmpty && service.performTapAt(rect.exactCenterX(), rect.exactCenterY())) {
+                return AccessibilityActionResult(
+                    success = true,
+                    message = "Tapped '$label' ($cleaned) via screen gesture.",
+                    matchedLabel = label,
+                    status = ToolExecutionStatus.EXECUTED
+                )
+            }
+            return AccessibilityActionResult(
+                success = false,
+                message = "Found '$cleaned', but could not click it.",
+                matchedLabel = label,
+                status = ToolExecutionStatus.FAILED
+            )
+        }
+
+        /**
+         * Copies sanitized visible screen text to Android clipboard when screen is non-sensitive.
+         */
+        fun copyVisibleScreenText(context: Context): AccessibilityActionResult {
+            val snapshot = captureUiTreeSummary(maxNodes = 180)
+                ?: return AccessibilityActionResult(
+                    success = false,
+                    message = "Enable Accessibility Service in Tools → Permissions to read or copy screen text.",
+                    status = ToolExecutionStatus.PERMISSION_REQUIRED
+                )
+            if (snapshot.isSensitiveScreen) {
+                return AccessibilityActionResult(
+                    success = false,
+                    message = "Screen copying is blocked on sensitive/protected screens for your privacy.",
+                    status = ToolExecutionStatus.UNSUPPORTED
+                )
+            }
+            val joined = snapshot.visibleTexts.take(30).joinToString("\n").trim()
+            if (joined.isBlank()) {
+                return AccessibilityActionResult(
+                    success = false,
+                    message = "No visible text was found on the current screen to copy.",
+                    status = ToolExecutionStatus.NOT_FOUND
+                )
+            }
+            return try {
+                val cm = context.applicationContext.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                if (cm != null) {
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Nova Screen Text", joined))
+                    AccessibilityActionResult(
+                        success = true,
+                        message = "Copied visible screen text to clipboard.",
+                        status = ToolExecutionStatus.EXECUTED
+                    )
+                } else {
+                    AccessibilityActionResult(
+                        success = false,
+                        message = "Clipboard service is unavailable.",
+                        status = ToolExecutionStatus.UNAVAILABLE
+                    )
+                }
+            } catch (_: Exception) {
+                AccessibilityActionResult(
+                    success = false,
+                    message = "Could not copy screen text to clipboard.",
+                    status = ToolExecutionStatus.FAILED
+                )
+            }
+        }
     }
 }

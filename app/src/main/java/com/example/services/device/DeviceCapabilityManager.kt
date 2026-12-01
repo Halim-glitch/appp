@@ -204,14 +204,19 @@ class DeviceCapabilityManager(
             detail = "Locks instantly via Accessibility Global Action or Device Administrator; wakes screen via PowerManager WakeLock."
         ),
         DeviceCapabilityItem(
-            name = "Screen Brightness Adjustment",
+            name = "Screen Brightness & Do Not Disturb",
             supportLevel = CapabilitySupportLevel.PERMISSION_REQUIRED,
-            detail = "Adjusts system brightness directly once Modify System Settings (WRITE_SETTINGS) is enabled."
+            detail = "Adjusts brightness via WRITE_SETTINGS and toggles Do Not Disturb via Notification Policy Access."
+        ),
+        DeviceCapabilityItem(
+            name = "Alarms, Clock & Safe Dialer",
+            supportLevel = CapabilitySupportLevel.DIRECT_API,
+            detail = "Creates alarms via AlarmClock.ACTION_SET_ALARM and initiates calls with explicit confirmation."
         ),
         DeviceCapabilityItem(
             name = "Wi-Fi, Bluetooth & Airplane Mode",
             supportLevel = CapabilitySupportLevel.SETTINGS_REDIRECT,
-            detail = "Opens official Android Connectivity Panels and Settings screens for 1-tap switching."
+            detail = "Opens official Android 15 Connectivity Panels and Settings screens for 1-tap switching."
         )
     )
 }
