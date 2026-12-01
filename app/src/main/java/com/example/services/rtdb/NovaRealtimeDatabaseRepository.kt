@@ -786,7 +786,7 @@ class NovaRealtimeDatabaseRepository(
 
     companion object {
         private const val TAG = "NovaRtdbRepo"
-        const val DEFAULT_RTDB_URL = "https://novaai-7c27d-default-rtdb.firebaseio.com/"
+        const val DEFAULT_RTDB_URL = "https://mera-app-5cbc1-default-rtdb.firebaseio.com/"
         const val NODE_NOVA = "nova"
         const val NODE_APP_CONFIG = "appConfig"
         const val NODE_PLANS = "plans"

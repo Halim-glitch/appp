@@ -18,7 +18,7 @@ import { SecretManagerServiceClient } from "@google-cloud/secret-manager";
 import crypto from "crypto";
 
 const RTDB_URL =
-  process.env.NOVA_RTDB_URL || "https://novaai-7c27d-default-rtdb.firebaseio.com/";
+  process.env.NOVA_RTDB_URL || "https://mera-app-5cbc1-default-rtdb.firebaseio.com/";
 
 initializeApp({ databaseURL: RTDB_URL });
 const secretClient = new SecretManagerServiceClient();

@@ -39,7 +39,7 @@
     <string name="auth_forgot_password">Forgot Password?</string>
     <string name="auth_reset_sent">Password reset email sent. Check your inbox.</string>
     <string name="auth_or_divider">OR CONTINUE WITH</string>
-    <string name="nova_rtdb_url" translatable="false">https://novaai-7c27d-default-rtdb.firebaseio.com/</string>
+    <string name="nova_rtdb_url" translatable="false">https://mera-app-5cbc1-default-rtdb.firebaseio.com/</string>
     <string name="nova_functions_base_url" translatable="false"></string>
 
     <!-- Navigation -->
