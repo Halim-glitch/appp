@@ -46,6 +46,9 @@ import com.example.services.ai.NovaAiOrchestrator
 import com.example.services.ai.UserApiKeySecureVault
 import com.example.services.ai.UserGeminiKeyRepository
 import com.example.services.ai.UserKeyGeminiService
+import com.example.services.automation.ActionContextTracker
+import com.example.services.automation.AndroidUiAutomationBackend
+import com.example.services.automation.GenericAppAutomationEngine
 import com.example.services.device.DeviceActionExecutor
 import com.example.services.device.DeviceActionHistory
 import com.example.services.device.DeviceActionValidator
@@ -185,10 +188,21 @@ private fun AuthenticatedNovaShell(
         )
     }
 
-    val deviceToolExecutor = remember(context, deviceControlRepository) {
+    val automationEngine = remember(context, deviceControlRepository) {
+        GenericAppAutomationEngine(
+            backend = AndroidUiAutomationBackend(
+                appContext = context.applicationContext,
+                deviceControlRepository = deviceControlRepository
+            ),
+            contextTracker = ActionContextTracker.GLOBAL
+        )
+    }
+
+    val deviceToolExecutor = remember(context, deviceControlRepository, automationEngine) {
         DeviceControlToolExecutor(
             repository = deviceControlRepository,
-            appContext = context.applicationContext
+            appContext = context.applicationContext,
+            automationEngineOverride = automationEngine
         )
     }
 
@@ -313,7 +327,8 @@ private fun AuthenticatedNovaShell(
                     deviceControlRepository = deviceControlRepository,
                     currentUserId = currentUserId,
                     subscriptionManager = subscriptionManager,
-                    localStudioStore = localStudioStore
+                    localStudioStore = localStudioStore,
+                    automationEngine = automationEngine
                 )
             }
         }

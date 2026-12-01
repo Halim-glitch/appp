@@ -118,7 +118,9 @@ class NovaAgentSafetyAndReliabilityTest {
     // 4. WhatsApp & 5. Phone Call & 7. YouTube & 8. Photo Share safe schema & confirmation policy
     @Test
     fun sensitiveToolsEnforceSafeDefaultsAndExplicitConfirmationDirectives() {
-        assertEquals(31, NovaDeviceTools.ALL_TOOL_NAMES.size)
+        assertEquals(33, NovaDeviceTools.ALL_TOOL_NAMES.size)
+        assertTrue(NovaDeviceTools.ALL_TOOL_NAMES.contains(NovaDeviceTools.TOOL_AUTOMATE_INSTAGRAM))
+        assertTrue(NovaDeviceTools.ALL_TOOL_NAMES.contains(NovaDeviceTools.TOOL_UI_AUTOMATION_ACTION))
         assertEquals(1, NovaDeviceTools.firebaseAiTools().size)
         assertTrue(NovaDeviceTools.ALL_TOOL_NAMES.containsAll(NovaDeviceTools.SENSITIVE_SIDE_EFFECT_TOOLS))
         assertTrue(NovaDeviceTools.DEVICE_TOOLS_SYSTEM_DIRECTIVE.contains("EXPLICIT CONFIRMATION REQUIRED"))

@@ -40,11 +40,16 @@ import com.example.services.ai.NovaAiOrchestrator
 import com.example.services.ai.UserApiKeySecureVault
 import com.example.services.ai.UserGeminiKeyRepository
 import com.example.services.ai.UserKeyGeminiService
+import com.example.services.automation.ActionContextTracker
+import com.example.services.automation.AndroidUiAutomationBackend
+import com.example.services.automation.GenericAppAutomationEngine
+import com.example.services.automation.NaturalLanguageAutomationPlanner
 import com.example.services.device.DeviceActionExecutor
 import com.example.services.device.DeviceActionValidator
 import com.example.services.device.DeviceCapabilityManager
 import com.example.services.device.DeviceControlRepository
 import com.example.services.device.DeviceExecutionResult
+import com.example.services.device.NovaAccessibilityService
 import com.example.services.device.PermissionManager
 import com.example.services.device.VoiceCommandParser
 import kotlinx.coroutines.CancellationException
@@ -83,6 +88,7 @@ class VoiceAssistantForegroundService : Service() {
     private lateinit var preferencesStore: LocalNovaPreferencesStore
     private lateinit var userKeyRepository: UserGeminiKeyRepository
     private lateinit var deviceControlRepository: DeviceControlRepository
+    private lateinit var automationEngine: GenericAppAutomationEngine
     private lateinit var aiOrchestrator: NovaAiOrchestrator
     private lateinit var voiceEngine: NovaVoiceEngine
 
@@ -137,9 +143,17 @@ class VoiceAssistantForegroundService : Service() {
             executor = DeviceActionExecutor(applicationContext, capabilityManager, permissionManager),
             history = null
         )
+        automationEngine = GenericAppAutomationEngine(
+            backend = AndroidUiAutomationBackend(
+                appContext = applicationContext,
+                deviceControlRepository = deviceControlRepository
+            ),
+            contextTracker = ActionContextTracker.GLOBAL
+        )
         val toolExecutor = DeviceControlToolExecutor(
             repository = deviceControlRepository,
-            appContext = applicationContext
+            appContext = applicationContext,
+            automationEngineOverride = automationEngine
         )
         aiOrchestrator = NovaAiOrchestrator(
             context = applicationContext,
@@ -470,7 +484,51 @@ class VoiceAssistantForegroundService : Service() {
                 return@launch
             }
 
+            // Multi-step UI automation fast-path (Instagram, YouTube, Settings combos, follow-ups)
             val preferredLang = settings.resolvedPreferredLanguage
+            val plannedAutomation = runCatching {
+                val liveSnapshot = if (NovaAccessibilityService.isConnected()) {
+                    NovaAccessibilityService.captureUiTreeSummary(maxNodes = 120)
+                } else {
+                    null
+                }
+                NaturalLanguageAutomationPlanner.plan(
+                    rawCommand = commandText,
+                    callsign = callsign,
+                    contextTracker = ActionContextTracker.GLOBAL,
+                    liveSnapshot = liveSnapshot
+                )
+            }.getOrNull()
+            if (plannedAutomation != null) {
+                try {
+                    val autoResult = automationEngine.executePlan(
+                        plan = plannedAutomation,
+                        languageCode = preferredLang,
+                        onProgress = { progressHint ->
+                            if (progressHint.isNotBlank()) {
+                                _activeStatus.value = progressHint
+                                updateOngoingNotification(progressHint)
+                            }
+                        }
+                    )
+                    speakAndResumeWakeLoop(
+                        responseText = autoResult.message.ifBlank { "Done." },
+                        offerFollowUp = true
+                    )
+                    return@launch
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Background UI automation error", e)
+                    speakAndResumeWakeLoop(
+                        responseText = e.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: "Could not complete that screen action right now.",
+                        offerFollowUp = true
+                    )
+                    return@launch
+                }
+            }
+
             val config = AiRequestConfig(
                 modelId = UserPreferences.DEFAULT_GEMINI_MODEL,
                 assistantName = callsign,

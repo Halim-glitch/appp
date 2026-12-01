@@ -340,6 +340,23 @@ class VoiceCommandParser(
             }
         }
 
+        val hindiOpenMatch = Regex("^([a-z0-9][a-z0-9 .+\\-]{1,35})\\s+(?:kholo|khol\\s+do|chalu\\s+karo|open\\s+karo)$").find(normalized)
+        if (hindiOpenMatch != null) {
+            val candidate = hindiOpenMatch.groupValues[1]
+                .removeSuffix(" app")
+                .trim()
+            if (candidate.isNotBlank() &&
+                !candidate.contains(" ") &&
+                candidate !in setOf("settings", "setting", "camera", "wifi", "bluetooth", "flashlight", "torch")
+            ) {
+                return StructuredDeviceCommand(
+                    rawCommand = trimmed,
+                    action = DeviceActionType.OPEN_APP,
+                    target = candidate
+                )
+            }
+        }
+
         return null
     }
 
@@ -433,8 +450,11 @@ class VoiceCommandParser(
         if (command.requiresConfirmation) return false
         val lower = rawInput.lowercase()
         val multiStepMarkers = listOf(
-            " and ", " aur ", " then ", " phir ", " after ", " message ", " send ",
-            " bhejo", " call ", " play ", " search ", " subscribe", " share ", " photo", " screen"
+            " and ", " aur ", " then ", " phir ", " after ", " karke ", " message ", " send ",
+            " bhejo", " call ", " play ", " chalao", " search ", " subscribe", " follow",
+            " unfollow", " like ", " reel", " shorts", " video", " channel", " profile",
+            " followers", " delete", " uninstall", " hatao", " seek", " minute", " fullscreen",
+            " full screen", " share ", " photo", " screen", " par ", " pe ", " mein "
         )
         if (multiStepMarkers.any { lower.contains(it) }) return false
 

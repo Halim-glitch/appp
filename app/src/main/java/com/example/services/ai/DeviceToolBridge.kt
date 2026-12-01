@@ -80,7 +80,7 @@ object NovaDeviceTools {
     const val TOOL_MAKE_PHONE_CALL = "make_phone_call"
     const val TOOL_SEND_WHATSAPP_MESSAGE = "send_whatsapp_message"
 
-    // Screen Vision, Accessibility Automation, System Shades, Contacts, Gallery & Multi-App Flows (14)
+    // Screen Vision, Accessibility Automation, System Shades, Contacts, Gallery & Multi-App Flows (16)
     const val TOOL_CAPTURE_SCREEN = "capture_screen"
     const val TOOL_CLICK_TEXT = "click_text"
     const val TOOL_INPUT_TEXT = "input_text"
@@ -95,6 +95,8 @@ object NovaDeviceTools {
     const val TOOL_SHARE_PHOTO = "share_photo"
     const val TOOL_AUTOMATE_WHATSAPP = "automate_whatsapp_message"
     const val TOOL_AUTOMATE_YOUTUBE = "automate_youtube"
+    const val TOOL_AUTOMATE_INSTAGRAM = "automate_instagram"
+    const val TOOL_UI_AUTOMATION_ACTION = "ui_automation_action"
 
     /**
      * Tools with external or destructive side effects that must NEVER be blindly re-executed
@@ -109,26 +111,29 @@ object NovaDeviceTools {
         TOOL_INPUT_TEXT,
         TOOL_LOCK_SCREEN,
         TOOL_AUTOMATE_YOUTUBE,
+        TOOL_AUTOMATE_INSTAGRAM,
+        TOOL_UI_AUTOMATION_ACTION,
         TOOL_TAKE_SCREENSHOT
     )
 
     const val DEVICE_TOOLS_SYSTEM_DIRECTIVE =
-        "You are a permission-based, multi-step Android AI agent with 31 verified native device, Screen Vision, and Accessibility tools: " +
+        "You are a permission-based, multi-step Android AI UI automation agent with 33 verified native device, Screen Vision, and Accessibility tools: " +
             "capture_screen, click_text, input_text, scroll_screen, go_back, go_home, open_notifications, open_quick_settings, take_screenshot, " +
-            "search_contact, make_phone_call, automate_whatsapp_message, send_whatsapp_message, automate_youtube, " +
+            "search_contact, make_phone_call, automate_whatsapp_message, send_whatsapp_message, automate_youtube, automate_instagram, ui_automation_action, " +
             "search_photos, share_photo, open_app, open_camera, open_settings, lock_screen, wake_screen, toggle_flashlight, " +
             "set_brightness, get_brightness, adjust_volume, toggle_wifi, toggle_bluetooth, toggle_airplane_mode, " +
             "get_battery_status, get_storage_info, and get_device_info. " +
-            "AGENT PLANNING, SAFETY & VERIFICATION RULES (ENGLISH, HINDI, HINGLISH): " +
-            "1. Plan multi-step tasks carefully, execute one step at a time, inspect the screen via capture_screen after navigation when needed, and verify each important outcome before reporting completion. " +
+            "AGENT PLANNING, OBSERVE-ACT-VERIFY & SAFETY RULES (ENGLISH, HINDI, HINGLISH): " +
+            "1. Plan multi-step tasks immediately, execute safe reversible steps via the Observe -> Act -> Verify loop, inspect the screen via capture_screen when needed, and verify every important outcome before reporting completion. " +
             "2. NEVER claim an action succeeded unless the tool returned status='executed' with verified confirmation. If a tool returns permission_required, unsupported, unavailable, ambiguous_target, not_found, or failed, stop and report honestly. " +
-            "2b. DIRECT EXECUTION FOR SAFE ACTIONS: Execute safe device actions IMMEDIATELY without asking for confirmation first — including flashlight, brightness, volume, battery/storage/device status, opening apps/camera/settings, scrolling, Back/Home, notifications/quick settings, screenshots, YouTube search/play, and screen lock/wake. Only pause to ask the user when an Android permission is missing or the action is genuinely sensitive below. " +
+            "2b. DIRECT EXECUTION FOR SAFE ACTIONS: Execute safe reversible actions IMMEDIATELY without asking 'Should I proceed?' — including flashlight, brightness, volume, battery/storage/device status, opening apps/camera/settings, scrolling, Back/Home, notifications/quick settings, screenshots, Instagram search/profile/follow/like/reels, YouTube search/play/pause/like/fullscreen/seek/next, and screen lock/wake. Only pause to ask when an Android permission is missing, multiple targets are ambiguous, or the action is genuinely sensitive/destructive below. " +
+            "2c. STATE-AWARE SOCIAL & MEDIA CONTROLS: Never blindly toggle an already-liked post off, never unfollow when asked to follow, and never unsubscribe when asked to subscribe. Report clearly if already liked, already followed, or already subscribed. " +
             "3. EXPLICIT CONFIRMATION REQUIRED FOR SENSITIVE ACTIONS: " +
             "- WhatsApp (automate_whatsapp_message / send_whatsapp_message): NEVER pass confirmed=true or auto_send=true until the user explicitly confirms the resolved recipient name, phone number, and exact message text. Never invent message text the user did not provide. " +
             "- Phone calls (make_phone_call): NEVER pass confirmed=true until the user explicitly confirms the contact name and phone number. If multiple contacts match, ask the user to choose one. " +
             "- Photo sharing (share_photo): NEVER pass confirmed=true until the user explicitly confirms which photo and destination app to share to. " +
-            "- YouTube Subscribe (automate_youtube): NEVER pass subscribe_confirmed=true until the user explicitly confirms subscribing to that channel. " +
-            "- Sensitive UI buttons (click_text on payment, purchase, delete, send, subscribe, sign out, account security): NEVER pass confirmed_sensitive=true without explicit user approval. System permission dialogs can NEVER be auto-clicked. " +
+            "- YouTube Subscribe (automate_youtube): NEVER pass subscribe_confirmed=true until the user explicitly confirms subscribing to that channel (or explicitly asked in the current command to subscribe to the active channel). " +
+            "- Destructive deletions, bulk/account deletion, or sensitive UI buttons (click_text on payment, purchase, delete, send, subscribe, sign out, account security): NEVER pass confirmed_sensitive=true without explicit user approval. System permission dialogs can NEVER be auto-clicked. " +
             "4. LOCK SCREEN LIMITATIONS: Android does not allow bypassing PIN, pattern, password, or biometric lock. If the user asks to unlock the phone, call wake_screen to show the lock screen and politely ask them to unlock normally before continuing. " +
             "5. PRIVACY: Never request or read passwords, OTPs, card numbers, CVVs, or banking screens; if capture_screen reports a protected/FLAG_SECURE or sensitive financial screen, inform the user honestly. " +
             "6. Reply warmly, concisely, and naturally in the user's language (English, Hindi, or Hinglish)."
@@ -164,7 +169,9 @@ object NovaDeviceTools {
         TOOL_SEARCH_PHOTOS,
         TOOL_SHARE_PHOTO,
         TOOL_AUTOMATE_WHATSAPP,
-        TOOL_AUTOMATE_YOUTUBE
+        TOOL_AUTOMATE_YOUTUBE,
+        TOOL_AUTOMATE_INSTAGRAM,
+        TOOL_UI_AUTOMATION_ACTION
     )
 
     private val SETTINGS_TARGETS = listOf(
@@ -292,14 +299,49 @@ object NovaDeviceTools {
             ),
             FunctionDeclaration(
                 name = TOOL_AUTOMATE_YOUTUBE,
-                description = "Open YouTube, search for a video or channel, optionally open and verify video playback, and (ONLY with explicit subscribe_confirmed=true) subscribe to a channel.",
+                description = "Full state-aware YouTube UI automation: open YouTube, search videos, open top or Nth result, verify playback, play/pause/resume, state-aware like (never unlikes), state-aware subscribe (never unsubscribes), fullscreen, seek timestamp, or next video.",
                 parameters = mapOf(
-                    "query" to Schema.string(description = "Video title, topic, or channel name to search on YouTube."),
-                    "auto_play" to Schema.boolean(description = "Defaults to true. Opens the matching video result and verifies playback UI."),
-                    "subscribe" to Schema.boolean(description = "Defaults to false. True if the user requested subscribing to a channel."),
-                    "subscribe_confirmed" to Schema.boolean(description = "Defaults to false. Set true ONLY after the user explicitly confirmed subscribing to that channel.")
+                    "query" to Schema.string(description = "Optional video title, topic, or channel name to search on YouTube (omit when controlling the currently open video)."),
+                    "auto_play" to Schema.boolean(description = "Defaults to true when query is given. Opens matching video result and verifies playback."),
+                    "result_index" to Schema.integer(description = "Optional 1-based result index to open from search results (e.g., 2 for second video)."),
+                    "action" to Schema.enumeration(
+                        values = listOf("play", "pause", "resume", "next", "fullscreen", "like", "subscribe", "search_only"),
+                        description = "Optional player/channel control action to perform on YouTube."
+                    ),
+                    "seek_seconds" to Schema.integer(description = "Optional timestamp in seconds to seek to in the current YouTube video."),
+                    "like" to Schema.boolean(description = "Defaults to false. True to like the current or opened video (never unlikes if already liked)."),
+                    "subscribe" to Schema.boolean(description = "Defaults to false. True if the user requested subscribing to the channel."),
+                    "subscribe_confirmed" to Schema.boolean(description = "Defaults to false. Set true ONLY when user explicitly confirmed or explicitly requested subscribing.")
                 ),
-                optionalParameters = listOf("auto_play", "subscribe", "subscribe_confirmed")
+                optionalParameters = listOf("query", "auto_play", "result_index", "action", "seek_seconds", "like", "subscribe", "subscribe_confirmed")
+            ),
+            FunctionDeclaration(
+                name = TOOL_AUTOMATE_INSTAGRAM,
+                description = "Full Observe-Act-Verify Instagram UI automation: launch Instagram, search a username/person, detect ambiguous profile matches instead of guessing, verify opened profile identity, follow/unfollow (state-aware, never blindly toggles), like current post/reel, open reels, next reel, open profile, or open followers.",
+                parameters = mapOf(
+                    "search_query" to Schema.string(description = "Optional person name or @username to search on Instagram."),
+                    "action" to Schema.enumeration(
+                        values = listOf("open", "search", "follow", "unfollow", "like", "reels", "next_reel", "open_profile", "open_followers"),
+                        description = "Instagram action to perform."
+                    ),
+                    "open_top_profile" to Schema.boolean(description = "Defaults to true when search_query is set. Opens the best unambiguous matching profile.")
+                ),
+                optionalParameters = listOf("search_query", "action", "open_top_profile")
+            ),
+            FunctionDeclaration(
+                name = TOOL_UI_AUTOMATION_ACTION,
+                description = "Generic verified UI automation helper for long-press, slider seek, safe benign dialog dismissal, toggling visible Settings switches, launching official Android app uninstall flow, or targeted reversible delete flow (irreversible/bulk delete always asks confirmation).",
+                parameters = mapOf(
+                    "action" to Schema.enumeration(
+                        values = listOf("long_press", "seek_slider", "dismiss_safe_dialog", "toggle_setting", "uninstall_app", "delete_item"),
+                        description = "The reusable UI automation action to execute."
+                    ),
+                    "target" to Schema.string(description = "Target element text, setting name (e.g., 'Bluetooth'), or app name to uninstall."),
+                    "enable" to Schema.boolean(description = "Optional desired on/off state for toggle_setting."),
+                    "progress_percent" to Schema.integer(description = "0 to 100 progress percentage for seek_slider."),
+                    "confirmed_destructive" to Schema.boolean(description = "Defaults to false. Must stay false unless user explicitly confirmed a destructive deletion.")
+                ),
+                optionalParameters = listOf("target", "enable", "progress_percent", "confirmed_destructive")
             ),
             FunctionDeclaration(
                 name = TOOL_LOCK_SCREEN,
@@ -548,14 +590,42 @@ object NovaDeviceTools {
             put(
                 buildRestDeclaration(
                     name = TOOL_AUTOMATE_YOUTUBE,
-                    description = "Open YouTube, search for a video or channel, optionally play and verify playback, and (ONLY with subscribe_confirmed=true) subscribe to a channel.",
+                    description = "Full state-aware YouTube UI automation: search, open top or Nth result, verify playback, play/pause/resume, state-aware like, state-aware subscribe, fullscreen, timestamp seek, or next video.",
                     properties = mapOf(
-                        "query" to jsonParam("STRING", "Video title, topic, or channel name to search on YouTube."),
-                        "auto_play" to jsonParam("BOOLEAN", "Defaults to true. Opens the matching video result and verifies playback."),
+                        "query" to jsonParam("STRING", "Optional video title, topic, or channel name to search on YouTube."),
+                        "auto_play" to jsonParam("BOOLEAN", "Defaults to true when query is provided. Opens matching video and verifies playback."),
+                        "result_index" to jsonParam("INTEGER", "Optional 1-based result index to open from search results (e.g., 2 for second video)."),
+                        "action" to jsonEnumParam(listOf("play", "pause", "resume", "next", "fullscreen", "like", "subscribe", "search_only"), "Optional YouTube playback/channel action."),
+                        "seek_seconds" to jsonParam("INTEGER", "Optional timestamp in seconds to seek to in the current video."),
+                        "like" to jsonParam("BOOLEAN", "Defaults to false. True to like the video without unliking if already liked."),
                         "subscribe" to jsonParam("BOOLEAN", "Defaults to false. True if the user asked to subscribe."),
                         "subscribe_confirmed" to jsonParam("BOOLEAN", "Defaults to false. Set true ONLY after explicit user confirmation.")
+                    )
+                )
+            )
+            put(
+                buildRestDeclaration(
+                    name = TOOL_AUTOMATE_INSTAGRAM,
+                    description = "Full Observe-Act-Verify Instagram UI automation: launch, search, ambiguity-safe profile selection, verify profile identity, follow/unfollow, like post/reel, reels, next reel, profile, or followers.",
+                    properties = mapOf(
+                        "search_query" to jsonParam("STRING", "Optional person name or @username to search on Instagram."),
+                        "action" to jsonEnumParam(listOf("open", "search", "follow", "unfollow", "like", "reels", "next_reel", "open_profile", "open_followers"), "Instagram action to perform."),
+                        "open_top_profile" to jsonParam("BOOLEAN", "Defaults to true when search_query is provided.")
+                    )
+                )
+            )
+            put(
+                buildRestDeclaration(
+                    name = TOOL_UI_AUTOMATION_ACTION,
+                    description = "Generic verified UI automation helper for long-press, slider seek, safe dialog dismissal, toggling visible Settings switches, official Android uninstall flow, or targeted reversible delete flow.",
+                    properties = mapOf(
+                        "action" to jsonEnumParam(listOf("long_press", "seek_slider", "dismiss_safe_dialog", "toggle_setting", "uninstall_app", "delete_item"), "Reusable UI automation action."),
+                        "target" to jsonParam("STRING", "Target text, setting name, or app name."),
+                        "enable" to jsonParam("BOOLEAN", "Optional desired on/off state for toggle_setting."),
+                        "progress_percent" to jsonParam("INTEGER", "0 to 100 progress percentage for seek_slider."),
+                        "confirmed_destructive" to jsonParam("BOOLEAN", "Defaults to false. True only after explicit user confirmation for destructive delete.")
                     ),
-                    required = listOf("query")
+                    required = listOf("action")
                 )
             )
             put(

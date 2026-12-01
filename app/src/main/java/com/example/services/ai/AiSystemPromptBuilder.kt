@@ -73,6 +73,13 @@ object AiSystemPromptBuilder {
             if (toolsEnabled) {
                 append("\n\nANDROID AUTONOMOUS CONTROL & LIVE SCREEN VISION CAPABILITIES: ")
                 append(NovaDeviceTools.DEVICE_TOOLS_SYSTEM_DIRECTIVE)
+                val liveContext = com.example.services.automation.ActionContextTracker.GLOBAL
+                    .current()
+                    .toPromptSummary()
+                if (liveContext.isNotBlank()) {
+                    append("\n\nACTIVE ON-SCREEN AUTOMATION CONTEXT (short-lived, always verify against live screen before acting): ")
+                    append(liveContext)
+                }
             } else {
                 append("\n\nNever fabricate device metrics you did not observe.")
             }

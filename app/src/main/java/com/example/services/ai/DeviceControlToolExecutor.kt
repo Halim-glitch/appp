@@ -5,6 +5,17 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
+import com.example.services.automation.ActionContextTracker
+import com.example.services.automation.AndroidUiAutomationBackend
+import com.example.services.automation.AutomationActionResult
+import com.example.services.automation.AutomationActionSpec
+import com.example.services.automation.AutomationActionType
+import com.example.services.automation.AutomationPlan
+import com.example.services.automation.DestructiveTargetKind
+import com.example.services.automation.FollowDirective
+import com.example.services.automation.GenericAppAutomationEngine
+import com.example.services.automation.MediaDirective
+import com.example.services.automation.ScreenUnderstandingEngine
 import com.example.services.device.ActionIdempotencyGuard
 import com.example.services.device.ContactResolutionOutcome
 import com.example.services.device.ContactsLookupHelper
@@ -21,7 +32,7 @@ import com.example.services.device.ToolExecutionStatus
 import kotlinx.coroutines.delay
 
 /**
- * Permission-based, verified executor for all 31 Android Device Control, Screen Vision,
+ * Permission-based, verified executor for all 33 Android Device Control, Screen Vision,
  * and Multi-Step Accessibility Automation tools.
  *
  * Safety & reliability invariants:
@@ -36,8 +47,19 @@ import kotlinx.coroutines.delay
 class DeviceControlToolExecutor(
     private val repository: DeviceControlRepository,
     private val appContext: Context? = null,
-    private val idempotencyGuard: ActionIdempotencyGuard = ActionIdempotencyGuard.GLOBAL
+    private val idempotencyGuard: ActionIdempotencyGuard = ActionIdempotencyGuard.GLOBAL,
+    private val automationEngineOverride: GenericAppAutomationEngine? = null
 ) : AiToolExecutor {
+
+    private val automationEngine: GenericAppAutomationEngine? by lazy {
+        automationEngineOverride ?: appContext?.let { ctx ->
+            GenericAppAutomationEngine(
+                backend = AndroidUiAutomationBackend(ctx.applicationContext, repository),
+                contextTracker = ActionContextTracker.GLOBAL,
+                idempotencyGuard = idempotencyGuard
+            )
+        }
+    }
 
     override suspend fun executeTool(
         name: String,
@@ -58,6 +80,8 @@ class DeviceControlToolExecutor(
             NovaDeviceTools.TOOL_SHARE_PHOTO -> handleSharePhoto(args)
             NovaDeviceTools.TOOL_AUTOMATE_WHATSAPP -> handleAutomateWhatsApp(args)
             NovaDeviceTools.TOOL_AUTOMATE_YOUTUBE -> handleAutomateYouTube(args)
+            NovaDeviceTools.TOOL_AUTOMATE_INSTAGRAM -> handleAutomateInstagram(args)
+            NovaDeviceTools.TOOL_UI_AUTOMATION_ACTION -> handleUiAutomationAction(args)
             NovaDeviceTools.TOOL_LOCK_SCREEN -> handleLockScreen()
             NovaDeviceTools.TOOL_WAKE_SCREEN -> handleWakeScreen()
             NovaDeviceTools.TOOL_TOGGLE_FLASHLIGHT -> handleToggleFlashlight(args)
@@ -161,6 +185,12 @@ class DeviceControlToolExecutor(
                 put("editable_count", uiSnapshot.editableFields.size.toString())
                 put("scrollable_count", uiSnapshot.scrollableContainers.size.toString())
             }
+        }
+        if (uiSnapshot != null) {
+            ActionContextTracker.GLOBAL.syncWithObservedScreen(
+                snapshot = uiSnapshot,
+                analysis = ScreenUnderstandingEngine.analyze(uiSnapshot)
+            )
         }
         val summaryMsg = buildString {
             append("Captured sanitized live screen context")
@@ -942,13 +972,53 @@ class DeviceControlToolExecutor(
         val autoPlay = extractBoolean(args["auto_play"]) ?: true
         val subscribe = extractBoolean(args["subscribe"]) ?: false
         val subscribeConfirmed = extractBoolean(args["subscribe_confirmed"]) ?: false
+        val like = extractBoolean(args["like"]) ?: false
+        val resultIndex = extractInt(args["result_index"])
+        val seekSeconds = extractInt(args["seek_seconds"])
+        val action = args["action"]?.toString()?.trim()?.lowercase().orEmpty()
+
+        val wantsAdvancedEngine = action.isNotBlank() || like || resultIndex != null || seekSeconds != null || query.isBlank()
+        if (wantsAdvancedEngine) {
+            val engine = automationEngine
+            if (engine != null) {
+                val wantsSubscribe = subscribe || action == "subscribe"
+                if (wantsSubscribe && !subscribeConfirmed) {
+                    return AiToolExecutionOutput(
+                        toolName = NovaDeviceTools.TOOL_AUTOMATE_YOUTUBE,
+                        success = false,
+                        status = ToolExecutionStatus.CONFIRMATION_REQUIRED,
+                        message = "Please confirm explicitly before I subscribe to this YouTube channel."
+                    )
+                }
+                val mediaDirective = when (action) {
+                    "pause" -> MediaDirective.PAUSE
+                    "resume" -> MediaDirective.RESUME
+                    "play" -> MediaDirective.PLAY
+                    else -> MediaDirective.NONE
+                }
+                val plan = AutomationPlan.YouTubeWorkflow(
+                    rawCommand = "automate_youtube($action, $query)",
+                    openAppFirst = query.isNotBlank(),
+                    searchQuery = query.ifBlank { null },
+                    autoPlay = query.isNotBlank() && autoPlay && action != "search_only",
+                    resultIndex = (resultIndex ?: 1).coerceAtLeast(1),
+                    playbackControl = mediaDirective,
+                    likeVideo = like || action == "like",
+                    subscribeChannel = wantsSubscribe && subscribeConfirmed,
+                    enterFullscreen = action == "fullscreen",
+                    seekToSeconds = seekSeconds,
+                    nextVideo = action == "next"
+                )
+                return mapAutomationResult(NovaDeviceTools.TOOL_AUTOMATE_YOUTUBE, engine.executePlan(plan))
+            }
+        }
 
         if (query.isBlank()) {
             return AiToolExecutionOutput(
                 toolName = NovaDeviceTools.TOOL_AUTOMATE_YOUTUBE,
                 success = false,
                 status = ToolExecutionStatus.INVALID_ARGUMENT,
-                message = "Please specify a video topic or channel name to search on YouTube."
+                message = "Please specify a video topic, channel name, or playback action for YouTube."
             )
         }
 
@@ -1154,6 +1224,165 @@ class DeviceControlToolExecutor(
             )
         )
     }
+
+    private suspend fun handleAutomateInstagram(args: Map<String, Any?>): AiToolExecutionOutput {
+        val engine = automationEngine ?: return AiToolExecutionOutput(
+            toolName = NovaDeviceTools.TOOL_AUTOMATE_INSTAGRAM,
+            success = false,
+            status = ToolExecutionStatus.UNAVAILABLE,
+            message = "Instagram UI automation engine is unavailable without Android context."
+        )
+        val searchQuery = (args["search_query"] ?: args["query"] ?: args["username"] ?: "").toString().trim()
+        val action = (args["action"] ?: "open").toString().trim().lowercase()
+        val openTopProfile = extractBoolean(args["open_top_profile"]) ?: searchQuery.isNotBlank()
+
+        val plan = AutomationPlan.InstagramWorkflow(
+            rawCommand = "automate_instagram($action, $searchQuery)",
+            openAppFirst = action == "open" || searchQuery.isNotBlank() || action == "reels" || action == "open_profile",
+            searchQuery = searchQuery.ifBlank { null },
+            openFollowers = action == "open_followers",
+            openOwnProfile = action == "open_profile",
+            followAction = when (action) {
+                "follow" -> FollowDirective.FOLLOW
+                "unfollow" -> FollowDirective.UNFOLLOW
+                else -> FollowDirective.NONE
+            },
+            likeCurrentContent = action == "like",
+            playReel = action == "reels",
+            nextReel = action == "next_reel"
+        )
+        val res = engine.executePlan(plan)
+        return mapAutomationResult(NovaDeviceTools.TOOL_AUTOMATE_INSTAGRAM, res)
+    }
+
+    private suspend fun handleUiAutomationAction(args: Map<String, Any?>): AiToolExecutionOutput {
+        val engine = automationEngine ?: return AiToolExecutionOutput(
+            toolName = NovaDeviceTools.TOOL_UI_AUTOMATION_ACTION,
+            success = false,
+            status = ToolExecutionStatus.UNAVAILABLE,
+            message = "UI automation engine is unavailable without Android context."
+        )
+        val action = (args["action"] ?: "").toString().trim().lowercase()
+        val target = (args["target"] ?: "").toString().trim()
+        val enable = extractBoolean(args["enable"])
+        val progressPercent = extractInt(args["progress_percent"])
+        val confirmedDestructive = extractBoolean(args["confirmed_destructive"]) ?: false
+
+        val result = when (action) {
+            "long_press" -> {
+                if (target.isBlank()) {
+                    return AiToolExecutionOutput(
+                        toolName = NovaDeviceTools.TOOL_UI_AUTOMATION_ACTION,
+                        success = false,
+                        status = ToolExecutionStatus.INVALID_ARGUMENT,
+                        message = "Please specify a visible target to long-press."
+                    )
+                }
+                engine.executeStep(
+                    AutomationActionSpec(
+                        actionType = AutomationActionType.LONG_PRESS_ELEMENT,
+                        targetDescription = target,
+                        queryOrText = target
+                    )
+                )
+            }
+            "seek_slider" -> {
+                val pct = (progressPercent ?: 50).coerceIn(0, 100)
+                engine.executeStep(
+                    AutomationActionSpec(
+                        actionType = AutomationActionType.SEEK_MEDIA,
+                        targetDescription = "Seek slider to $pct%",
+                        numericValue = pct
+                    )
+                )
+            }
+            "dismiss_safe_dialog" -> engine.executeStep(
+                AutomationActionSpec(
+                    actionType = AutomationActionType.DISMISS_SAFE_DIALOG,
+                    targetDescription = "Dismiss safe dialog"
+                )
+            )
+            "toggle_setting" -> {
+                if (target.isBlank()) {
+                    return AiToolExecutionOutput(
+                        toolName = NovaDeviceTools.TOOL_UI_AUTOMATION_ACTION,
+                        success = false,
+                        status = ToolExecutionStatus.INVALID_ARGUMENT,
+                        message = "Please specify which setting to toggle (e.g., Bluetooth, Wi-Fi)."
+                    )
+                }
+                engine.executeStep(
+                    AutomationActionSpec(
+                        actionType = AutomationActionType.TOGGLE_SETTING,
+                        targetDescription = target,
+                        queryOrText = target,
+                        secondaryValue = when (enable) {
+                            true -> "on"
+                            false -> "off"
+                            null -> "toggle"
+                        }
+                    )
+                )
+            }
+            "uninstall_app" -> {
+                if (target.isBlank()) {
+                    return AiToolExecutionOutput(
+                        toolName = NovaDeviceTools.TOOL_UI_AUTOMATION_ACTION,
+                        success = false,
+                        status = ToolExecutionStatus.INVALID_ARGUMENT,
+                        message = "Please specify the app name to uninstall."
+                    )
+                }
+                engine.executePlan(
+                    AutomationPlan.DestructiveWorkflow(
+                        rawCommand = "uninstall $target",
+                        targetKind = DestructiveTargetKind.APP_UNINSTALL,
+                        targetName = target,
+                        isIrreversibleHighImpact = false,
+                        explicitUserConfirmed = confirmedDestructive
+                    )
+                )
+            }
+            "delete_item" -> {
+                engine.executePlan(
+                    AutomationPlan.DestructiveWorkflow(
+                        rawCommand = "delete $target",
+                        targetKind = DestructiveTargetKind.FILE,
+                        targetName = target.ifBlank { "selected item" },
+                        isIrreversibleHighImpact = !confirmedDestructive,
+                        explicitUserConfirmed = confirmedDestructive
+                    )
+                )
+            }
+            else -> return AiToolExecutionOutput(
+                toolName = NovaDeviceTools.TOOL_UI_AUTOMATION_ACTION,
+                success = false,
+                status = ToolExecutionStatus.INVALID_ARGUMENT,
+                message = "Unsupported ui_automation_action '$action'."
+            )
+        }
+        return mapAutomationResult(NovaDeviceTools.TOOL_UI_AUTOMATION_ACTION, result)
+    }
+
+    private fun mapAutomationResult(
+        toolName: String,
+        result: AutomationActionResult
+    ): AiToolExecutionOutput = AiToolExecutionOutput(
+        toolName = toolName,
+        success = result.success,
+        status = result.status,
+        message = result.message,
+        data = buildMap {
+            put("action_type", result.actionType.name)
+            put("verified", result.verified.toString())
+            put("execution_method", result.executedMethod.name)
+            put("screen_changed", result.screenChanged.toString())
+            if (result.clarificationOptions.isNotEmpty()) {
+                put("candidates", result.clarificationOptions.joinToString("; "))
+            }
+            putAll(result.metadata)
+        }
+    )
 
     private suspend fun handleLockScreen(): AiToolExecutionOutput {
         val dedupKey = ActionIdempotencyGuard.keyFor(NovaDeviceTools.TOOL_LOCK_SCREEN)
@@ -1599,6 +1828,11 @@ class DeviceControlToolExecutor(
             if (NovaAccessibilityService.isConnected()) {
                 verifiedPkg = NovaAccessibilityService.currentForegroundPackage()
             }
+            ActionContextTracker.GLOBAL.recordAppContext(
+                packageName = verifiedPkg,
+                appName = rawApp,
+                actionType = AutomationActionType.OPEN_APP
+            )
         }
         return mapStandardResult(
             toolName = NovaDeviceTools.TOOL_OPEN_APP,

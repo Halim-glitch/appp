@@ -18,8 +18,12 @@ import com.example.services.ai.AiRequestConfig
 import com.example.services.ai.AiServiceException
 import com.example.services.ai.AiStreamEvent
 import com.example.services.ai.NovaAiOrchestrator
+import com.example.services.automation.ActionContextTracker
+import com.example.services.automation.GenericAppAutomationEngine
+import com.example.services.automation.NaturalLanguageAutomationPlanner
 import com.example.services.device.DeviceControlRepository
 import com.example.services.device.DeviceExecutionResult
+import com.example.services.device.NovaAccessibilityService
 import com.example.services.device.PermissionManager
 import com.example.services.subscription.FeatureAccessDecision
 import com.example.services.subscription.PremiumFeature
@@ -51,7 +55,8 @@ class VoiceViewModel(
     private val deviceControlRepository: DeviceControlRepository,
     private val currentUserId: String,
     private val subscriptionManager: SubscriptionManager? = null,
-    private val localStudioStore: LocalNovaPreferencesStore? = null
+    private val localStudioStore: LocalNovaPreferencesStore? = null,
+    private val automationEngine: GenericAppAutomationEngine? = null
 ) : ViewModel() {
 
     private var lastSyncedLocalLanguage: String? = null
@@ -615,6 +620,64 @@ class VoiceViewModel(
                     return@launch
                 }
 
+                // Multi-step UI automation fast-path (Instagram, YouTube, Settings combos, context follow-ups, safe delete/uninstall)
+                val engine = automationEngine
+                if (engine != null) {
+                    val liveSnapshot = runCatching {
+                        if (NovaAccessibilityService.isConnected()) {
+                            NovaAccessibilityService.captureUiTreeSummary(maxNodes = 120)
+                        } else {
+                            null
+                        }
+                    }.getOrNull()
+                    val plannedAutomation = runCatching {
+                        NaturalLanguageAutomationPlanner.plan(
+                            rawCommand = clean,
+                            callsign = studio.resolvedCallsign,
+                            contextTracker = ActionContextTracker.GLOBAL,
+                            liveSnapshot = liveSnapshot
+                        )
+                    }.getOrNull()
+                    if (plannedAutomation != null) {
+                        _orbState.value = OrbState.EXECUTING
+                        val automationResult = engine.executePlan(
+                            plan = plannedAutomation,
+                            languageCode = prefs.preferredLanguage,
+                            onProgress = { progressHint ->
+                                if (turnToken == activeTurnToken && progressHint.isNotBlank()) {
+                                    _assistantReply.value = progressHint
+                                }
+                            }
+                        )
+                        if (turnToken != activeTurnToken) return@launch
+                        val spokenReply = automationResult.message.ifBlank { "Done." }
+                        if (automationResult.isPermissionBlocked) {
+                            _actionError.value = spokenReply
+                            _suggestedSettingsAction.value = SettingsActionPrompt(
+                                target = "accessibility",
+                                label = "Open Accessibility Settings",
+                                detail = spokenReply
+                            )
+                        } else if (!automationResult.success &&
+                            !automationResult.requiresConfirmation &&
+                            automationResult.clarificationPrompt.isNullOrBlank()
+                        ) {
+                            _actionError.value = spokenReply
+                        }
+                        _assistantReply.value = spokenReply
+                        recordMemoryTurn(prefs, clean, spokenReply)
+                        persistAssistantTurnAsync(clean, spokenReply, prefs.preferredModel)
+                        speakIfEnabled(
+                            text = spokenReply,
+                            prefs = prefs,
+                            idleStateAfter = OrbState.IDLE,
+                            turnToken = turnToken,
+                            resumeLiveAfter = isLiveSessionActive && _isLiveConversationMode.value
+                        )
+                        return@launch
+                    }
+                }
+
                 // Check subscription access
                 val voiceAccess = subscriptionManager?.checkFeatureAccess(
                     feature = PremiumFeature.BASIC_AI_CHAT,
@@ -754,8 +817,10 @@ class VoiceViewModel(
                     resumeLiveAfter = isLiveSessionActive && _isLiveConversationMode.value
                 )
             } finally {
-                // Guarantee Voice Orb NEVER gets stuck on THINKING
-                if (turnToken == activeTurnToken && _orbState.value == OrbState.THINKING) {
+                // Guarantee Voice Orb NEVER gets stuck on THINKING or EXECUTING
+                if (turnToken == activeTurnToken &&
+                    (_orbState.value == OrbState.THINKING || _orbState.value == OrbState.EXECUTING)
+                ) {
                     _orbState.value = OrbState.IDLE
                 }
             }

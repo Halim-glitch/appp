@@ -26,7 +26,11 @@ data class ScreenUiElementSummary(
     val isClickable: Boolean,
     val isEditable: Boolean,
     val isScrollable: Boolean,
-    val bounds: String
+    val bounds: String,
+    val isSelected: Boolean = false,
+    val isChecked: Boolean = false,
+    val isEnabled: Boolean = true,
+    val isLongClickable: Boolean = false
 )
 
 data class ScreenUiTreeSnapshot(
@@ -146,12 +150,21 @@ class NovaAccessibilityService : AccessibilityService() {
         return roots
     }
 
-    private fun performTapAt(x: Float, y: Float): Boolean {
+    private fun performTapAt(x: Float, y: Float, durationMs: Long = 70L): Boolean {
         if (x <= 0f || y <= 0f) return false
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 70L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(50L, 1_200L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return dispatchGestureSync(gesture)
+    }
+
+    private fun performTapAtNormalized(xFraction: Float, yFraction: Float): Boolean {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat().coerceAtLeast(320f)
+        val h = dm.heightPixels.toFloat().coerceAtLeast(480f)
+        val x = (xFraction.coerceIn(0.02f, 0.98f)) * w
+        val y = (yFraction.coerceIn(0.02f, 0.98f)) * h
+        return performTapAt(x, y)
     }
 
     private fun performSwipe(direction: String): Boolean {
@@ -376,7 +389,11 @@ class NovaAccessibilityService : AccessibilityService() {
                             isClickable = node.isClickable,
                             isEditable = isEdit,
                             isScrollable = node.isScrollable,
-                            bounds = "${rect.left},${rect.top},${rect.right},${rect.bottom}"
+                            bounds = "${rect.left},${rect.top},${rect.right},${rect.bottom}",
+                            isSelected = node.isSelected,
+                            isChecked = node.isChecked,
+                            isEnabled = node.isEnabled,
+                            isLongClickable = node.isLongClickable
                         )
                     )
                 }
@@ -772,6 +789,214 @@ class NovaAccessibilityService : AccessibilityService() {
             } catch (_: Exception) {
                 false
             }
+        }
+
+        /**
+         * Long-presses a visible UI element matching [query] via AccessibilityNodeInfo.ACTION_LONG_CLICK
+         * first, falling back to a 650ms press gesture on the node's live bounds.
+         */
+        fun longClickByTextOrDescription(
+            query: String,
+            occurrenceIndex: Int? = null,
+            allowSensitiveConfirmed: Boolean = false
+        ): AccessibilityActionResult {
+            val service = instanceRef.get()
+                ?: return AccessibilityActionResult(
+                    success = false,
+                    message = "Accessibility Service is not enabled. Enable it in Tools → Permissions.",
+                    status = ToolExecutionStatus.PERMISSION_REQUIRED
+                )
+            val cleaned = query.trim()
+            if (cleaned.isBlank()) {
+                return AccessibilityActionResult(
+                    success = false,
+                    message = "Target label for long-press cannot be blank.",
+                    status = ToolExecutionStatus.INVALID_ARGUMENT
+                )
+            }
+            val fgPackage = currentForegroundPackage()
+            if (ScreenPrivacyGuard.isSensitivePackage(fgPackage)) {
+                return AccessibilityActionResult(
+                    success = false,
+                    message = "Automated long-press is blocked inside sensitive app '$fgPackage'.",
+                    status = ToolExecutionStatus.UNSUPPORTED
+                )
+            }
+            val roots = service.getForegroundRootNodes()
+            if (roots.isEmpty()) {
+                return AccessibilityActionResult(
+                    success = false,
+                    message = "No active window is currently accessible on screen.",
+                    status = ToolExecutionStatus.UNAVAILABLE
+                )
+            }
+            val allCandidates = mutableListOf<ClickableUiCandidate<AccessibilityNodeInfo>>()
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            roots.forEach { queue.add(it) }
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 400) {
+                val node = queue.removeFirst()
+                visited++
+                if (!node.isVisibleToUser) continue
+                val text = node.text?.toString()?.trim().orEmpty()
+                val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                val viewId = node.viewIdResourceName?.substringAfterLast('/').orEmpty()
+                val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    node.hintText?.toString()?.trim().orEmpty()
+                } else ""
+                val nodePkg = node.packageName?.toString()?.trim().orEmpty()
+                if (text.isNotBlank() || desc.isNotBlank() || viewId.isNotBlank() || hint.isNotBlank()) {
+                    allCandidates += ClickableUiCandidate(
+                        payload = node,
+                        text = text,
+                        contentDescription = desc,
+                        viewId = viewId,
+                        hint = hint,
+                        packageName = nodePkg,
+                        isClickable = node.isLongClickable || node.isClickable,
+                        isPassword = node.isPassword
+                    )
+                }
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { queue.add(it) }
+                }
+            }
+
+            return when (
+                val selection = AccessibilityMatchSelector.selectTarget(
+                    query = cleaned,
+                    candidates = allCandidates,
+                    foregroundPackage = fgPackage,
+                    explicitOccurrenceIndex = occurrenceIndex,
+                    allowSensitiveConfirmed = allowSensitiveConfirmed
+                )
+            ) {
+                is ClickSelectionOutcome.NotFound -> AccessibilityActionResult(false, selection.message, status = ToolExecutionStatus.NOT_FOUND)
+                is ClickSelectionOutcome.Ambiguous -> AccessibilityActionResult(
+                    false, selection.message, status = ToolExecutionStatus.AMBIGUOUS_TARGET,
+                    candidates = selection.candidates.take(6).map { it.displayLabel }
+                )
+                is ClickSelectionOutcome.ConfirmationRequired -> AccessibilityActionResult(
+                    false, selection.message, matchedLabel = selection.targetLabel,
+                    status = ToolExecutionStatus.CONFIRMATION_REQUIRED, sensitiveCategory = selection.category
+                )
+                is ClickSelectionOutcome.HardBlocked -> AccessibilityActionResult(
+                    false, selection.message, matchedLabel = selection.targetLabel, status = ToolExecutionStatus.UNSUPPORTED
+                )
+                is ClickSelectionOutcome.Selected -> {
+                    val targetNode = selection.candidate.payload
+                    val label = selection.candidate.displayLabel.ifBlank { cleaned }
+                    var longClickable: AccessibilityNodeInfo? = targetNode
+                    var depth = 0
+                    while (longClickable != null && !longClickable.isLongClickable && depth < 6) {
+                        longClickable = longClickable.parent
+                        depth++
+                    }
+                    if (longClickable != null && longClickable.isLongClickable) {
+                        if (longClickable.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
+                            return AccessibilityActionResult(
+                                success = true,
+                                message = "Long-pressed '$label'.",
+                                matchedLabel = label,
+                                status = ToolExecutionStatus.EXECUTED
+                            )
+                        }
+                    }
+                    val rect = Rect()
+                    targetNode.getBoundsInScreen(rect)
+                    if (!rect.isEmpty && service.performTapAt(rect.exactCenterX(), rect.exactCenterY(), durationMs = 680L)) {
+                        return AccessibilityActionResult(
+                            success = true,
+                            message = "Long-pressed '$label' via screen gesture.",
+                            matchedLabel = label,
+                            status = ToolExecutionStatus.EXECUTED
+                        )
+                    }
+                    AccessibilityActionResult(
+                        success = false,
+                        message = "Found '$label', but could not perform long-press.",
+                        matchedLabel = label,
+                        status = ToolExecutionStatus.FAILED
+                    )
+                }
+            }
+        }
+
+        /**
+         * Dynamic fallback coordinate tap used ONLY when Accessibility node lookup fails
+         * and OCR/visual analysis returned a verified normalized coordinate on the unchanged screen.
+         */
+        fun tapNormalizedCoordinates(xFraction: Float, yFraction: Float): Boolean {
+            val service = instanceRef.get() ?: return false
+            val fgPkg = currentForegroundPackage()
+            if (ScreenPrivacyGuard.isSensitivePackage(fgPkg)) return false
+            return service.performTapAtNormalized(xFraction, yFraction)
+        }
+
+        /**
+         * Locates a visible SeekBar / media timebar node and scrubs proportionally to [progressFraction] (0f..1f).
+         */
+        fun seekHorizontalSlider(progressFraction: Float): AccessibilityActionResult {
+            val service = instanceRef.get()
+                ?: return AccessibilityActionResult(
+                    success = false,
+                    message = "Accessibility Service is required to seek video playback.",
+                    status = ToolExecutionStatus.PERMISSION_REQUIRED
+                )
+            val roots = service.getForegroundRootNodes()
+            if (roots.isEmpty()) {
+                return AccessibilityActionResult(
+                    success = false,
+                    message = "No active media player window found.",
+                    status = ToolExecutionStatus.UNAVAILABLE
+                )
+            }
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            roots.forEach { queue.add(it) }
+            var visited = 0
+            var seekBarNode: AccessibilityNodeInfo? = null
+            while (queue.isNotEmpty() && visited < 350) {
+                val node = queue.removeFirst()
+                visited++
+                if (!node.isVisibleToUser) continue
+                val cls = node.className?.toString().orEmpty()
+                val viewId = node.viewIdResourceName.orEmpty()
+                val desc = node.contentDescription?.toString().orEmpty()
+                if (cls.contains("SeekBar", ignoreCase = true) ||
+                    viewId.contains("time_bar", ignoreCase = true) ||
+                    viewId.contains("seekbar", ignoreCase = true) ||
+                    desc.contains("seek", ignoreCase = true)
+                ) {
+                    seekBarNode = node
+                    break
+                }
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { queue.add(it) }
+                }
+            }
+            val bar = seekBarNode ?: return AccessibilityActionResult(
+                success = false,
+                message = "Could not locate a visible video seek bar on screen.",
+                status = ToolExecutionStatus.NOT_FOUND
+            )
+            val rect = Rect()
+            bar.getBoundsInScreen(rect)
+            if (rect.isEmpty || rect.width() < 40) {
+                return AccessibilityActionResult(
+                    success = false,
+                    message = "Video seek bar bounds are not currently interactive.",
+                    status = ToolExecutionStatus.UNAVAILABLE
+                )
+            }
+            val clamped = progressFraction.coerceIn(0.02f, 0.98f)
+            val targetX = rect.left + rect.width() * clamped
+            val targetY = rect.exactCenterY()
+            val ok = service.performTapAt(targetX, targetY)
+            return AccessibilityActionResult(
+                success = ok,
+                message = if (ok) "Adjusted playback position on the seek bar." else "Seek gesture was cancelled by the media player.",
+                status = if (ok) ToolExecutionStatus.EXECUTED else ToolExecutionStatus.FAILED
+            )
         }
     }
 }
