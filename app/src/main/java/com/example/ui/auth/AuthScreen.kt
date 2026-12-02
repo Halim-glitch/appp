@@ -138,6 +138,7 @@ fun AuthScreen(
     var accountLinkConflict by remember {
         mutableStateOf<Triple<String?, AuthCredential?, String>?>(null)
     }
+    var pendingCredentialToLink by remember { mutableStateOf<AuthCredential?>(null) }
 
     // Silent auto sign-in check on startup for returning authorized users
     LaunchedEffect(Unit) {
@@ -486,7 +487,7 @@ fun AuthScreen(
 
                             scope.launch {
                                 val result = if (selectedTab == AuthTab.SIGN_IN) {
-                                    performEmailSignIn(emailInput, passwordInput)
+                                    performEmailSignIn(emailInput, passwordInput, pendingCredentialToLink)
                                 } else {
                                     val matchErr = AuthInputValidator.validateConfirmPassword(passwordInput, confirmPasswordInput)
                                     if (matchErr != null) {
@@ -504,9 +505,11 @@ fun AuthScreen(
                                 isLoading = false
                                 when (result) {
                                     is AuthOperationResult.Success -> {
+                                        pendingCredentialToLink = null
                                         onAuthSuccess(customName)
                                     }
                                     is AuthOperationResult.AccountLinkRequired -> {
+                                        pendingCredentialToLink = result.pendingCredential
                                         accountLinkConflict = Triple(result.email, result.pendingCredential, result.message)
                                     }
                                     is AuthOperationResult.Error -> {
