@@ -13,9 +13,12 @@ data class UserProfile(
     val userId: String = "",
     val displayName: String = "",
     val email: String = "",
+    val phoneNumber: String? = null,
     val photoUrl: String? = null,
+    val authProviders: List<String> = emptyList(),
     val planTier: String = "free",
     val onboardingComplete: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    @ServerTimestamp val lastSignInAt: Timestamp? = null
 )

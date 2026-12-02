@@ -1,0 +1,40 @@
+{
+  "project_info": {
+    "project_number": "470106477128",
+    "firebase_url": "https://mera-app-5cbc1-default-rtdb.firebaseio.com",
+    "project_id": "mera-app-5cbc1",
+    "storage_bucket": "mera-app-5cbc1.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:470106477128:android:fcbf6e3b58540e8fbcbe7d",
+        "android_client_info": {
+          "package_name": "com.aistudio.novaai.k7m4xp"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "470106477128-v40hucq6rag152kofg44dbv31l77agsn.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBz9gcN0DKnB0VYq8EAATxas9WSj_kuK5U"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "470106477128-v40hucq6rag152kofg44dbv31l77agsn.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

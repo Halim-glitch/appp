@@ -51,12 +51,15 @@ service cloud.firestore {
              data.email is string &&
              data.email.size() >= 3 &&
              data.email.size() <= 254 &&
+             (!('phoneNumber' in data) || data.phoneNumber == null || (data.phoneNumber is string && data.phoneNumber.size() >= 7 && data.phoneNumber.size() <= 24)) &&
              (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             (!('authProviders' in data) || (data.authProviders is list && data.authProviders.size() <= 6)) &&
              data.planTier is string &&
              data.planTier in ['free', 'pro', 'ultra'] &&
              data.onboardingComplete is bool &&
              isValidTimestamp(data.createdAt) &&
-             isValidTimestamp(data.updatedAt);
+             isValidTimestamp(data.updatedAt) &&
+             (!('lastSignInAt' in data) || data.lastSignInAt == null || isValidTimestamp(data.lastSignInAt));
     }
 
     function isValidUserPreferences(data) {
@@ -243,8 +246,9 @@ service cloud.firestore {
                          'onboardingComplete', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'userId', 'displayName', 'email', 'photoUrl', 'planTier',
-                         'onboardingComplete', 'createdAt', 'updatedAt'
+                         'userId', 'displayName', 'email', 'phoneNumber', 'photoUrl',
+                         'authProviders', 'planTier', 'onboardingComplete',
+                         'createdAt', 'updatedAt', 'lastSignInAt'
                        ]) &&
                        incoming().planTier == 'free' &&
                        isValidUserProfile(incoming());
@@ -256,10 +260,10 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().planTier == existing().planTier &&
                        incoming().createdAt == existing().createdAt &&
-                       (
-                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'onboardingComplete', 'updatedAt']) ||
-                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt'])
-                       );
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'email', 'phoneNumber', 'photoUrl',
+                         'authProviders', 'onboardingComplete', 'updatedAt', 'lastSignInAt'
+                       ]);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }

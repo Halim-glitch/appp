@@ -167,6 +167,30 @@ test("Users: owner can create, read, and partially update own profile; cannot es
       planTier: "ultra",
     })
   );
+
+  // Valid update with verified phoneNumber, authProviders, and lastSignInAt succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      phoneNumber: "+919876543210",
+      authProviders: ["google.com", "phone"],
+      lastSignInAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Storing sensitive credentials (password or otp) in users collection fails
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      password: "secret",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      otp: "123456",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
 });
 
 // --- 3. USER_PREFERENCES COLLECTION ---

@@ -83,6 +83,7 @@ import com.example.ui.admin.AdminViewModel
 import com.example.ui.apikeys.GeminiApiKeysScreen
 import com.example.ui.apikeys.GeminiApiKeysViewModel
 import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.SplashScreen
 import com.example.ui.chat.ChatScreen
 import com.example.ui.chat.ChatViewModel
 import com.example.ui.components.AmbientAuroraBackground
@@ -119,9 +120,18 @@ fun NovaAppRoot() {
     val currentUser by Firebase.auth.authStateFlow()
         .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
 
+    var showSplash by remember { mutableStateOf(true) }
     var pendingRegistrationName by remember { mutableStateOf<String?>(null) }
 
     when {
+        showSplash -> {
+            SplashScreen(
+                onNavigateOnboarding = { showSplash = false },
+                onNavigateAuth = { showSplash = false },
+                onNavigateMain = { showSplash = false }
+            )
+        }
+
         onboardingCompleted == null -> {
             AmbientAuroraBackground {
                 NovaLoadingState(

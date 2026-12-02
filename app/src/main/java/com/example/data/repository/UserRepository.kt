@@ -118,37 +118,71 @@ class UserRepository(
                 ?.take(80)
                 ?.takeIf { it.isNotEmpty() }
 
+            val verifiedPhone = firebaseUser.phoneNumber
+                ?.trim()
+                ?.take(24)
+                ?.takeIf { it.isNotEmpty() }
+
+            val providerIds = com.example.core.firebase.extractLinkedProviderIds(firebaseUser)
+            val resolvedPhoto = firebaseUser.photoUrl?.toString()?.take(500)
+            val realEmail = firebaseUser.email
+                ?.trim()
+                ?.take(254)
+                ?.takeIf { it.length >= 3 }
+
             if (!userSnap.exists()) {
                 val resolvedName = (sanitizedCustomName
                     ?: firebaseUser.displayName?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
                     ?: "Nova Explorer")
-                val resolvedEmail = firebaseUser.email
-                    ?.trim()
-                    ?.take(254)
-                    ?.takeIf { it.length >= 3 }
-                    ?: "user_${uid.take(8)}@nova.local"
-                val resolvedPhoto = firebaseUser.photoUrl?.toString()?.take(500)
+                val resolvedEmail = realEmail ?: "user_${uid.take(8)}@nova.local"
 
                 val profilePayload = buildMap<String, Any> {
                     put("userId", uid)
                     put("displayName", resolvedName)
                     put("email", resolvedEmail)
+                    if (!verifiedPhone.isNullOrBlank()) {
+                        put("phoneNumber", verifiedPhone)
+                    }
                     if (!resolvedPhoto.isNullOrBlank()) {
                         put("photoUrl", resolvedPhoto)
+                    }
+                    if (providerIds.isNotEmpty()) {
+                        put("authProviders", providerIds)
                     }
                     put("planTier", "free")
                     put("onboardingComplete", true)
                     put("createdAt", FieldValue.serverTimestamp())
                     put("updatedAt", FieldValue.serverTimestamp())
+                    put("lastSignInAt", FieldValue.serverTimestamp())
                 }
                 userDocRef.set(profilePayload).await()
-            } else if (sanitizedCustomName != null) {
-                userDocRef.update(
-                    mapOf(
-                        "displayName" to sanitizedCustomName,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+            } else {
+                val existingName = userSnap.getString("displayName").orEmpty()
+                val existingEmail = userSnap.getString("email").orEmpty()
+                val updates = buildMap<String, Any> {
+                    if (sanitizedCustomName != null) {
+                        put("displayName", sanitizedCustomName)
+                    } else if (existingName.isBlank() || existingName == "Nova Explorer") {
+                        firebaseUser.displayName?.trim()?.take(80)?.takeIf { it.isNotEmpty() }?.let {
+                            put("displayName", it)
+                        }
+                    }
+                    if (realEmail != null && (existingEmail.isBlank() || existingEmail.endsWith("@nova.local"))) {
+                        put("email", realEmail)
+                    }
+                    if (!verifiedPhone.isNullOrBlank()) {
+                        put("phoneNumber", verifiedPhone)
+                    }
+                    if (!resolvedPhoto.isNullOrBlank()) {
+                        put("photoUrl", resolvedPhoto)
+                    }
+                    if (providerIds.isNotEmpty()) {
+                        put("authProviders", providerIds)
+                    }
+                    put("lastSignInAt", FieldValue.serverTimestamp())
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                userDocRef.update(updates).await()
             }
 
             activePath = "user_preferences/$uid"

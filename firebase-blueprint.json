@@ -17,9 +17,18 @@
           "type": "string",
           "description": "User email address (3-254 chars)"
         },
+        "phoneNumber": {
+          "type": "string",
+          "description": "Optional verified E.164 phone number from Firebase Phone Auth (7-24 chars)"
+        },
         "photoUrl": {
           "type": "string",
           "description": "Optional profile avatar URL (max 500 chars)"
+        },
+        "authProviders": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Linked Firebase Auth provider IDs (e.g. google.com, password, phone)"
         },
         "planTier": {
           "type": "string",
@@ -39,6 +48,11 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "lastSignInAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest authenticated sign-in"
         }
       },
       "required": [
