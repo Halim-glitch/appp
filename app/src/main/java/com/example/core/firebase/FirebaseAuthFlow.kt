@@ -171,11 +171,18 @@ suspend fun performGoogleSignIn(
     credentialManager: CredentialManager,
     pendingDisplayName: String? = null
 ): AuthOperationResult {
+    val projectId = runCatching { Firebase.auth.app.options.projectId }.getOrNull() ?: "unknown"
+    val packageName = context.packageName
+    Log.i(AUTH_TAG, "performGoogleSignIn initiated [Project: $projectId, Package: $packageName]")
+
     val clientId = resolveDefaultWebClientId(context)
-        ?: return AuthOperationResult.Error(
-            message = context.getString(R.string.auth_error_missing_client_id),
-            code = "MISSING_CLIENT_ID"
-        )
+        ?: run {
+            Log.e(AUTH_TAG, "performGoogleSignIn aborted: missing default_web_client_id [Project: $projectId, Package: $packageName]")
+            return AuthOperationResult.Error(
+                message = context.getString(R.string.auth_error_missing_client_id),
+                code = "MISSING_CLIENT_ID"
+            )
+        }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
     val request = GetCredentialRequest.Builder()
         .addCredentialOption(signInOption)
@@ -185,30 +192,50 @@ suspend fun performGoogleSignIn(
     return try {
         val activity = context.findActivity()
             ?: return AuthOperationResult.Error("Unable to open Google Sign-In dialog from current context.")
-        val cred = credentialManager.getCredential(activity, request).credential
+
+        Log.i(AUTH_TAG, "Calling credentialManager.getCredential [Project: $projectId]")
+        val credResult = credentialManager.getCredential(activity, request)
+        val cred = credResult.credential
+
         if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-            val idToken = GoogleIdTokenCredential.createFrom(cred.data).idToken
+            val idTokenResult = runCatching { GoogleIdTokenCredential.createFrom(cred.data).idToken }
+            val idToken = idTokenResult.getOrNull()
+            if (idToken == null) {
+                Log.e(AUTH_TAG, "Google ID token parsing failed [Project: $projectId]")
+                return AuthOperationResult.Error(context.getString(R.string.auth_error_unexpected_credential), "ID_TOKEN_PARSE_FAILED")
+            }
+            Log.i(AUTH_TAG, "Google ID token parsed successfully [Project: $projectId]")
+
             val firebaseCred = GoogleAuthProvider.getCredential(idToken, null)
             googleAuthCredential = firebaseCred
-            val result = Firebase.auth.signInWithCredential(firebaseCred).await()
+
+            Log.i(AUTH_TAG, "Calling Firebase signInWithCredential [Project: $projectId]")
+            val authResult = Firebase.auth.signInWithCredential(firebaseCred).await()
+            val firebaseUser = authResult.user
+            val observedUid = firebaseUser?.uid
+            Log.i(AUTH_TAG, "Firebase signInWithCredential succeeded [Project: $projectId, UID: $observedUid, AuthStateObserved: ${firebaseUser != null}]")
+
             val cleanName = pendingDisplayName?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
-            if (cleanName != null && result.user?.displayName.isNullOrBlank()) {
+            if (cleanName != null && firebaseUser?.displayName.isNullOrBlank()) {
                 val update = UserProfileChangeRequest.Builder()
                     .setDisplayName(cleanName)
                     .build()
-                runCatching { result.user?.updateProfile(update)?.await() }
+                runCatching { firebaseUser?.updateProfile(update)?.await() }
             }
-            AuthOperationResult.Success(result.user)
+            AuthOperationResult.Success(firebaseUser)
         } else {
-            AuthOperationResult.Error(context.getString(R.string.auth_error_unexpected_credential))
+            Log.e(AUTH_TAG, "Unexpected credential type returned: ${cred.javaClass.simpleName} [Project: $projectId]")
+            AuthOperationResult.Error(context.getString(R.string.auth_error_unexpected_credential), "UNEXPECTED_CREDENTIAL_TYPE")
         }
     } catch (e: CancellationException) {
         throw e
     } catch (e: GetCredentialCancellationException) {
-        Log.w(AUTH_TAG, "Google Sign-In cancelled by user")
+        Log.w(AUTH_TAG, "Google Sign-In cancelled by user [Project: $projectId]")
         AuthOperationResult.Cancelled
     } catch (e: Exception) {
-        Log.w(AUTH_TAG, "Google Sign-In failed: ${e.javaClass.simpleName}")
+        val exType = e.javaClass.name
+        val firebaseErrorCode = (e as? com.google.firebase.auth.FirebaseAuthException)?.errorCode
+        Log.e(AUTH_TAG, "Google Sign-In failed [Project: $projectId, ExType: $exType, FirebaseCode: $firebaseErrorCode]: ${e.message}")
         when (val mapped = AuthErrorMapper.map(e)) {
             MappedAuthError.Cancelled -> AuthOperationResult.Cancelled
             is MappedAuthError.AccountExistsWithDifferentCredential -> {
